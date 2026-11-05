@@ -71,11 +71,15 @@ async def show_achievements(bot, chat_id: int, uid: int, page: int = 0,
     await _cnt.sync_peak_balances(uid)
     await ach.recheck_all(uid)
     items = await ach.list_for_user(uid)
-    # фильтр по вкладке: public | hidden
-    if tab == "hidden":
-        items = [i for i in items if i["hidden"]]
+    # фильтр по вкладке: public | hidden | event
+    def _is_event(i):
+        return bool(i.get("is_event"))
+    if tab == "event":
+        items = [i for i in items if _is_event(i)]
+    elif tab == "hidden":
+        items = [i for i in items if i["hidden"] and not _is_event(i)]
     else:
-        items = [i for i in items if not i["hidden"]]
+        items = [i for i in items if not i["hidden"] and not _is_event(i)]
 
     total = len(items)
     pages = max(1, (total + PER_PAGE - 1) // PER_PAGE)
@@ -83,7 +87,7 @@ async def show_achievements(bot, chat_id: int, uid: int, page: int = 0,
     chunk = items[page * PER_PAGE:(page + 1) * PER_PAGE]
 
     done = sum(1 for i in items if i["completed"])
-    tab_name = "Скрытые" if tab == "hidden" else "Открытые"
+    tab_name = {"hidden": "Скрытые", "event": "Ивентовые"}.get(tab, "Открытые")
     header = f"🏆 <b>Достижения — {tab_name}</b>  ({done} из {total})\n"
 
     rows = []   # для rich: (текст, [(label, cb)])
@@ -127,9 +131,12 @@ async def show_achievements(bot, chat_id: int, uid: int, page: int = 0,
     # управляющие кнопки: тумблер вкладок + страницы
     ctrl = InlineKeyboardBuilder()
     from services.ui import btn
-    other = "public" if tab == "hidden" else "hidden"
-    other_name = "🔓 Открытые" if tab == "hidden" else "🔒 Скрытые"
-    await btn(ctrl, other_name, f"ach_tab:{other}")
+    _tab_btn = {"public": "🔓 Открытые", "hidden": "🔒 Скрытые", "event": "🎃 Ивентовые"}
+    tab_btns = 0
+    for t in ("public", "hidden", "event"):
+        if t != tab:
+            await btn(ctrl, _tab_btn[t], f"ach_tab:{t}")
+            tab_btns += 1
     nav = 0
     if pages > 1:
         if page > 0:
@@ -137,7 +144,7 @@ async def show_achievements(bot, chat_id: int, uid: int, page: int = 0,
         if page < pages - 1:
             await btn(ctrl, "▶️", f"ach_page:{tab}:{page + 1}"); nav += 1
     await btn(ctrl, "Назад", "profile", "back")
-    layout = [1] + ([nav] if nav else []) + [1]
+    layout = [tab_btns] + ([nav] if nav else []) + [1]
     ctrl.adjust(*layout)
     fallback = ctrl.as_markup()
     if pages > 1:

@@ -289,13 +289,16 @@ async def s_claim_text(msg: Message, state: FSMContext):
     kb = InlineKeyboardBuilder()
     await btn(kb, "👁 Публичное (условия видны)", "acha_save:0")
     await btn(kb, "🔒 Скрытое (условия спрятаны)", "acha_save:1")
+    await btn(kb, "🎃 Ивентовое (отдельная вкладка)", "acha_save:event")
     kb.adjust(1)
     await ui.reply(msg, "Тип достижения:", reply_markup=kb.as_markup())
 
 
 @router.callback_query(F.data.startswith("acha_save:"))
 async def cb_save(c: CallbackQuery, state: FSMContext):
-    hidden = c.data.split(":")[1] == "1"
+    choice = c.data.split(":")[1]          # 0 | 1 | event
+    is_event = choice == "event"
+    hidden = choice == "1"
     d = await state.get_data()
     a = d.get("ach", {})
     await state.set_state(None)
@@ -304,21 +307,22 @@ async def cb_save(c: CallbackQuery, state: FSMContext):
     import time
     code = f"ach_{int(time.time())}"
     await db.pool().execute(
-        "INSERT INTO rb_achievements (code, title, description, hidden, trigger_type, "
+        "INSERT INTO rb_achievements (code, title, description, hidden, is_event, trigger_type, "
         "trigger_target, progress_style, rewards, created_by, claim_text, secret_word) "
-        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+        "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
         code, a["title"], a.get("desc", ""),
         hidden or bool(a.get("secret_word")),  # секретное слово -> всегда скрытое
-        a["trigger"], a["target"],
+        is_event, a["trigger"], a["target"],
         "fraction" if a["target"] <= 100 else "percent",
         json.dumps(a["rewards"], ensure_ascii=False), c.from_user.id,
         a.get("claim_text") or None, a.get("secret_word") or None)
     await c.answer("Достижение создано!")
+    kind_lbl = "🎃 ивентовое" if is_event else ("🔒 скрытое" if hidden else "👁 публичное")
     with contextlib.suppress(Exception):
         await c.message.edit_text(
             f"✅ <b>Достижение создано</b>\n\n"
             f"«{a['title']}» — {counters.TRIGGER_LABELS.get(a['trigger'])} ≥ {a['target']}\n"
-            f"{'🔒 скрытое' if hidden else '👁 публичное'}", reply_markup=None)
+            f"{kind_lbl}", reply_markup=None)
 
 
 # ---------------- список/удаление ----------------
@@ -353,21 +357,42 @@ async def cb_pick(c: CallbackQuery):
         return await c.answer("Только админ.", show_alert=True)
     aid = int(c.data.split(":")[1])
     a = await db.pool().fetchrow(
-        "SELECT id, title, description, trigger_type, trigger_target, hidden "
+        "SELECT id, title, description, trigger_type, trigger_target, hidden, is_event "
         "FROM rb_achievements WHERE id=$1", aid)
     if not a:
         c.data = "acha_list:0"
         return await cb_list(c)
     kb = InlineKeyboardBuilder()
+    if a["is_event"]:
+        cat = "🎃 ивентовое"
+        await btn(kb, "↩️ Убрать из ивентовых", f"acha_event:{aid}:0")
+    else:
+        cat = "🔒 скрытое" if a["hidden"] else "👁 публичное"
+        await btn(kb, "🎃 В ивентовые", f"acha_event:{aid}:1")
     await btn(kb, "🗑 Удалить", f"acha_kill:{aid}")
     await btn(kb, "Назад", "acha_list:0", "back")
     kb.adjust(1)
     await ui.edit(c.message,
-        f"{'🔒' if a['hidden'] else '👁'} <b>{a['title']}</b>\n"
+        f"{'🔒' if a['hidden'] else '👁'} <b>{a['title']}</b>  ({cat})\n"
         f"{a.get('description') or ''}\n"
         f"Условие: {counters.TRIGGER_LABELS.get(a['trigger_type'],'?')} ≥ {a['trigger_target']}",
         reply_markup=kb.as_markup())
     await c.answer()
+
+
+@router.callback_query(F.data.startswith("acha_event:"))
+async def cb_event_toggle(c: CallbackQuery):
+    if not await _is_admin(c.from_user.id):
+        return await c.answer("Только админ.", show_alert=True)
+    _, aid, val = c.data.split(":")
+    on = val == "1"
+    # в ивентовые -> снимаем скрытость (ивентовые показываются на своей вкладке)
+    await db.pool().execute(
+        "UPDATE rb_achievements SET is_event=$1, hidden = CASE WHEN $1 THEN FALSE ELSE hidden END "
+        "WHERE id=$2", on, int(aid))
+    await c.answer("🎃 Перенесено в ивентовые." if on else "Возвращено из ивентовых.")
+    c.data = f"acha_pick:{aid}"
+    await cb_pick(c)
 
 
 @router.callback_query(F.data.startswith("acha_kill:"))

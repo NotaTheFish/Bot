@@ -131,12 +131,28 @@ async def cunbind(msg: Message):
 
 
 # ==================== /неделя ====================
+# /неделя — раз в день на чат (сброс 00:00 по CONTEST_TZ). Админ бота — безлимит.
+# В памяти: chat_id -> дата последнего показа. Рестарт сбросит, это некритично.
+_week_used: dict[int, "object"] = {}
+
+
 @router.message(Command("неделя", "week"), F.chat.type.in_({"group", "supergroup"}))
 async def week(msg: Message):
     if not await contest.tables_ready():
         return await ui.reply(msg, NO_TABLES)
     if not await contest.is_contest_chat(msg.chat.id):
         return
+    # лимит раз в день на чат; админ бота (SUPER_ADMINS / админ чата) — без лимита
+    uid = msg.from_user.id
+    is_admin = uid in SUPER_ADMINS or bool(await db.admin_chats(uid))
+    if not is_admin:
+        from datetime import datetime as _dt
+        today = _dt.now(contest.TZ).date()
+        if _week_used.get(msg.chat.id) == today:
+            return await ui.reply(msg,
+                "📊 <b>/неделя</b> уже смотрели сегодня — команда доступна раз в сутки "
+                "на чат. Заходи после 00:00 по МСК.")
+        _week_used[msg.chat.id] = today
     s, e = contest.period_bounds()
     rows = await contest.standings(msg.chat.id, s)
     sx = await settings.ctx()

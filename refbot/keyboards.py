@@ -10,7 +10,8 @@ async def main_menu(currency: str, is_admin: bool,
                     show_casino: bool = False,
                     show_offers: bool = False,
                     in_group: bool = False,
-                    eph_on: bool = False) -> InlineKeyboardMarkup:
+                    eph_on: bool = False,
+                    show_payout: bool = False) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     await btn(kb, "Профиль", "profile", "profile")
     await btn(kb, "Моя ссылка", "mylink", "link")
@@ -35,6 +36,10 @@ async def main_menu(currency: str, is_admin: bool,
         rows.append(1)
     if is_admin:
         await btn(kb, "Админка", "admin", "admin")
+        rows.append(1)
+    if show_payout:
+        # payout-админу: та же кнопка, что у главного в админке, но здесь, в обычном меню
+        await btn(kb, "💸 Заявки на вывод", "a_pending")
         rows.append(1)
     if in_group:
         await btn(kb, "🙈 Показать меню только мне" if not eph_on
@@ -331,12 +336,13 @@ async def slot_card(slot: str, prefix: str, has_premium: bool) -> InlineKeyboard
     return kb.as_markup()
 
 
-async def pending_list(rows) -> InlineKeyboardMarkup:
-    """Кнопка на каждую заявку — прислать карточку с кнопками заново."""
+async def pending_list(rows, back_cb: str = "admin") -> InlineKeyboardMarkup:
+    """Кнопка на каждую заявку — прислать карточку с кнопками заново.
+    back_cb: куда ведёт «Назад» — 'admin' (панель) или 'menu' (для payout-админа)."""
     kb = InlineKeyboardBuilder()
     for w in rows[:20]:
         await btn(kb, f"#{w['id']} — прислать карточку", f"a_wdcard:{w['id']}")
-    await btn(kb, "Админка", "admin", "back")
+    await btn(kb, "Назад", back_cb, "back")
     kb.adjust(1)
     return kb.as_markup()
 

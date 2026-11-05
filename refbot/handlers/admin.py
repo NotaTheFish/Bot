@@ -32,13 +32,31 @@ async def can_manage(uid: int) -> bool:
 
 
 async def can_view(uid: int) -> bool:
-    """Право войти в админку и смотреть. Второстепенный сюда тоже попадает."""
-    return await can_manage(uid) or uid in PAYOUT_ADMINS
+    """Право войти в админ-панель. Только главный — payout-админ в панель НЕ заходит
+    (у него своя кнопка «Заявки на вывод» в обычном меню)."""
+    return await can_manage(uid)
 
 
 async def can_payout(uid: int) -> bool:
     """Право подтверждать/отклонять выводы."""
     return await can_manage(uid) or uid in PAYOUT_ADMINS
+
+
+async def _log_payout(bot, actor: int, action: str, detail: str) -> None:
+    """Залогировать главному админу (SUPER_ADMINS) действие payout-админа с выводом.
+    Если действие сделал сам главный — не дублируем себе."""
+    if actor in SUPER_ADMINS:
+        return
+    try:
+        u = await db.get_user(actor)
+        nm = (f"@{u['username']}" if u and u.get("username")
+              else (u.get("first_name") if u else None)) or str(actor)
+    except Exception:
+        nm = str(actor)
+    for sid in SUPER_ADMINS:
+        with contextlib.suppress(Exception):
+            await ui.send(bot, sid,
+                          f"🧾 <b>Лог вывода</b>\n{nm} (<code>{actor}</code>) {action}\n{detail}")
 
 
 class Find(StatesGroup):
@@ -409,7 +427,8 @@ async def cb_pending(c: CallbackQuery):
         + "\n".join(lines)
         + "\n\n<i>Карточки с кнопками уже пришли в ЛС. "
           "Тут — просто чтобы ничего не потерять.</i>",
-        reply_markup=await kb.pending_list(rows))
+        reply_markup=await kb.pending_list(
+            rows, back_cb="admin" if await can_manage(c.from_user.id) else "menu"))
     await c.answer()
 
 
@@ -550,6 +569,8 @@ async def cb_wd_ok(c: CallbackQuery):
             f"✅ Вывод <b>{fmt(row['amount'])}</b> "
             f"{(await settings.ctx())['e_' + row['currency']]} подтверждён.\n"
             f"Сумма списана с баланса. Если валюту не получил — сразу пиши админу.")
+    await _log_payout(c.bot, c.from_user.id, "подтвердил вывод",
+                      f"#{wid} — {fmt(row['amount'])} {row['currency']}, игрок <code>{row['tg_id']}</code>")
     await c.answer("Проведено.")
 
 
@@ -564,6 +585,8 @@ async def cb_wd_no(c: CallbackQuery):
     with contextlib.suppress(Exception):
         await ui.send(c.bot, row["tg_id"], "🚫 Твоя заявка на вывод отклонена админом. "
                                            "Баланс не тронут.")
+    await _log_payout(c.bot, c.from_user.id, "отклонил вывод",
+                      f"#{wid}, игрок <code>{row['tg_id']}</code>")
     await c.answer("Отклонено.")
 
 
@@ -808,6 +831,8 @@ async def cb_wd_item_ok(c: CallbackQuery):
     amt = shk_fmt(it["amount"]) if it["currency"] == "shimcoins" else fmt(it["amount"])
     with contextlib.suppress(Exception):
         await ui.send(c.bot, w["tg_id"], f"✅ Вывод выдан: <b>{amt}</b> {e}")
+    await _log_payout(c.bot, c.from_user.id, "выдал позицию вывода",
+                      f"#{it['wid']} — {amt} {it['currency']}, игрок <code>{w['tg_id']}</code>")
     await notify.refresh_basket_cards(c.bot, it["wid"])
 
 
@@ -830,4 +855,6 @@ async def cb_wd_item_no(c: CallbackQuery):
     with contextlib.suppress(Exception):
         await ui.send(c.bot, w["tg_id"],
                       f"❌ Вывод отклонён: <b>{amt}</b> {e}. Средства вернулись на баланс.")
+    await _log_payout(c.bot, c.from_user.id, "отклонил позицию вывода",
+                      f"#{it['wid']} — {amt} {it['currency']}, игрок <code>{w['tg_id']}</code>")
     await notify.refresh_basket_cards(c.bot, it["wid"])

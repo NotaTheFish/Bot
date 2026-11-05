@@ -15,10 +15,11 @@ def _fmt(n: int) -> str:
 
 
 async def _recipients(chat_id: int) -> list[int]:
-    """Кому слать карточку вывода: владелец чата + все payout-админы из переменной."""
-    from config import PAYOUT_ADMINS
+    """Кому слать карточку вывода: главный админ (SUPER_ADMINS) + владелец чата +
+    payout-админы. Заявка приходит всем — обрабатывает кто первый успел."""
+    from config import PAYOUT_ADMINS, SUPER_ADMINS
     owner = await db.pool().fetchval("SELECT owner_id FROM rb_chats WHERE chat_id=$1", chat_id)
-    ids = set(PAYOUT_ADMINS)
+    ids = set(PAYOUT_ADMINS) | set(SUPER_ADMINS)
     if owner:
         ids.add(owner)
     return list(ids)

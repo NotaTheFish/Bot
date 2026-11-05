@@ -292,6 +292,27 @@ async def clear_expired() -> None:
         pass
 
 
+async def cleanup_all() -> None:
+    """Снять ВСЕ проклятия (для выключения ивента). Тыквам возвращаем имя/эмодзи."""
+    try:
+        async with db.pool().acquire() as conn:
+            async with conn.transaction():
+                pk = await conn.fetch(
+                    "SELECT DISTINCT ON (tg_id) tg_id, meta FROM rb_curses "
+                    "WHERE kind='pumpkin' ORDER BY tg_id, id")
+                for r in pk:
+                    m = r["meta"] if isinstance(r["meta"], dict) else json.loads(r["meta"] or "{}")
+                    await _pumpkin_restore(conn, r["tg_id"], m)
+                n = await conn.fetchval("SELECT count(*) FROM rb_curses")
+                await conn.execute("DELETE FROM rb_curses")
+                if n:
+                    log.info("ивент !буу выключен — снято проклятий: %s", n)
+    except asyncpg.UndefinedTableError:
+        pass
+    except Exception as e:
+        log.warning("cleanup_all: %s", e)
+
+
 async def leak_tick() -> list[tuple[int, int]]:
     """Проход всех «дырявых мешков»: у каждой дыры свой независимый слив (свой cap)."""
     drained: list[tuple[int, int]] = []

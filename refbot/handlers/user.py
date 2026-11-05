@@ -36,13 +36,18 @@ def fmt(n: int) -> str:
 
 async def _is_admin(uid: int) -> bool:
     """
-    Кто видит кнопку «Админка»: главный (SUPER_ADMINS / rb_admins) И второстепенный
-    (PAYOUT_ADMINS) — последний заходит смотреть и принимать выводы.
-    Что именно внутри доступно, решают гейты в admin.py (can_view / can_manage).
+    Кнопку «Админка» видит только ГЛАВНЫЙ админ (SUPER_ADMINS / владелец чата).
+    Payout-админ (PAYOUT_ADMINS) в админку НЕ заходит — у него в обычном меню
+    отдельная кнопка «Заявки на вывод» (см. _show_payout).
     """
+    return uid in SUPER_ADMINS or bool(await db.admin_chats(uid))
+
+
+async def _show_payout(uid: int) -> bool:
+    """Показывать ли в обычном меню кнопку «Заявки на вывод».
+    Да — для payout-админа (у главного она и так в админке)."""
     from config import PAYOUT_ADMINS
-    return (uid in SUPER_ADMINS or uid in PAYOUT_ADMINS
-            or bool(await db.admin_chats(uid)))
+    return uid in PAYOUT_ADMINS and uid not in SUPER_ADMINS and not await db.admin_chats(uid)
 
 
 async def _payout_chat() -> int | None:
@@ -168,7 +173,8 @@ async def _menu_markup(uid: int, in_group: bool):
                               show_casino=await casino_svc.visible(uid),
                               show_offers=await _has_live_offers(uid),
                               in_group=in_group,
-                              eph_on=menu_owner.wants_ephemeral(uid) if in_group else False)
+                              eph_on=menu_owner.wants_ephemeral(uid) if in_group else False,
+                              show_payout=await _show_payout(uid))
 
 
 async def _open_menu(msg, uid: int, header="🏠 <b>Главное меню</b>"):
@@ -345,7 +351,8 @@ async def cb_toggle(c: CallbackQuery):
     is_adm = await _is_admin(c.from_user.id)
     await c.message.edit_reply_markup(reply_markup=await kb.main_menu(new, is_adm,
         show_casino=await casino_svc.visible(c.from_user.id),
-                                        show_offers=await _has_live_offers(c.from_user.id)))
+                                        show_offers=await _has_live_offers(c.from_user.id),
+                                        show_payout=await _show_payout(c.from_user.id)))
     await c.answer(
         f"Теперь получаешь: {await settings.label(new)}\n"
         f"Старый баланс никуда не делся. Уже висящие холды остаются в прежней валюте.",

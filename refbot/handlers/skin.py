@@ -38,9 +38,8 @@ async def is_admin(uid: int) -> bool:
 
 
 async def _can_view(uid: int) -> bool:
-    """Просмотр админки: главный + второстепенный (PAYOUT_ADMINS)."""
-    from config import PAYOUT_ADMINS
-    return await is_admin(uid) or uid in PAYOUT_ADMINS
+    """Просмотр кастомизации — только главный админ. Payout-админ в панель не заходит."""
+    return await is_admin(uid)
 
 
 async def deny(c: CallbackQuery) -> bool:
