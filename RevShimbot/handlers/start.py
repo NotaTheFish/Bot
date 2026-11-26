@@ -374,11 +374,17 @@ async def cb_pending_reviews(call: CallbackQuery, db: Database, bot, config):
     pending = await db.get_pending_reviews(call.from_user.id)
     await call.answer()
 
+    # Модерационные карточки (с кнопкой «Принять») — ВСЕГДА в личку продавца.
+    # Нельзя использовать call.message.chat.id: если заявки открыть из канала/группы
+    # (например, меню бота оказалось в канале отзывов, где бот — админ), карточки
+    # с «Принять» улетят прямо в публичный канал. Жёстко шлём на call.from_user.id.
+    seller_pm = call.from_user.id
+
     if not pending:
-        await call.message.answer("📭 Нет необработанных заявок.")
+        await bot.send_message(seller_pm, "📭 Нет необработанных заявок.")
         return
 
-    await call.message.answer(f"📬 <b>Необработанные заявки ({len(pending)})</b>")
+    await bot.send_message(seller_pm, f"📬 <b>Необработанные заявки ({len(pending)})</b>")
 
     from handlers.review import send_review_card_safe
     for r in pending:
@@ -393,7 +399,7 @@ async def cb_pending_reviews(call: CallbackQuery, db: Database, bot, config):
             InlineKeyboardButton(text="❌ Отклонить", callback_data=f"review:reject:{r['id']}"),
         ]])
         # Безопасная отправка: мёртвый file_id (после смены токена) → перегенерация
-        await send_review_card_safe(bot, call.message.chat.id, r, db, config, caption, kb)
+        await send_review_card_safe(bot, seller_pm, r, db, config, caption, kb)
 
 
 @router.callback_query(F.data == "menu:mylink")
