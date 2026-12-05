@@ -16,6 +16,7 @@ from typing import Optional
 import asyncpg
 from aiogram import BaseMiddleware, Bot, Dispatcher, F
 from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.enums import ContentType
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
@@ -5783,7 +5784,16 @@ def _is_valid_storage_post_message(message: Message) -> tuple[bool, str | None]:
         or message.audio
         or message.voice
         or message.sticker
+        or getattr(message, "rich_message", None)
+        or message.video_note
+        or message.poll
+        or getattr(message, "checklist", None)
     ):
+        return True, None
+    # Новые форматы Telegram (rich messages с таблицами, заголовками и т.п.),
+    # которые текущая версия aiogram ещё не распознаёт, приходят как UNKNOWN.
+    # Воркер пересылает оригинал через Telethon, поэтому такие посты тоже принимаем.
+    if message.content_type == ContentType.UNKNOWN:
         return True, None
     return False, "Этот тип сообщения не поддерживается, пришлите текст/медиа/альбом."
 
