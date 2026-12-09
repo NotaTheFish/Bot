@@ -20,6 +20,9 @@ ALTER TYPE rb_currency ADD VALUE IF NOT EXISTS 'shimcoins';
 ALTER TYPE rb_currency ADD VALUE IF NOT EXISTS 'revive';
 ALTER TYPE rb_currency ADD VALUE IF NOT EXISTS 'max';
 ALTER TYPE rb_currency ADD VALUE IF NOT EXISTS 'partials';
+-- Новогодний ивент: подарки Санты и угли Гринча.
+ALTER TYPE rb_currency ADD VALUE IF NOT EXISTS 'gifts';
+ALTER TYPE rb_currency ADD VALUE IF NOT EXISTS 'coals';
 
 DO $$ BEGIN
     CREATE TYPE rb_ref_status AS ENUM ('hold', 'paid', 'void');

@@ -459,10 +459,23 @@ ON CONFLICT (code) DO NOTHING;
 """
 
 
+async def _ensure_enum() -> None:
+    """Долить валюты ивента в enum rb_currency (колонка rb_balances.currency).
+    ADD VALUE нельзя внутри транзакции — поэтому по одному стейтменту в autocommit.
+    Без этого любые операции с gifts/coals падают InvalidTextRepresentationError."""
+    for v in (GIFT, COAL):
+        try:
+            await db.pool().execute(
+                f"ALTER TYPE rb_currency ADD VALUE IF NOT EXISTS '{v}'")
+        except Exception as e:
+            log.warning("ny ensure_enum %s: %s", v, e)
+
+
 async def ensure_schema() -> None:
     """Идемпотентно создать таблицы и ивент-достижения Нового года при старте.
     Чтобы ивент работал без ручного наката setup.sql. Безопасно звать каждый запуск."""
     try:
+        await _ensure_enum()
         await db.pool().execute(_SCHEMA_SQL)
         try:
             await db.pool().execute(_ACH_SQL)   # зависит от столбца is_event (есть с v242)
