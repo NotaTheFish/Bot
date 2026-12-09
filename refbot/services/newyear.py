@@ -422,6 +422,57 @@ async def expire_heists() -> list[dict]:
 
 
 # ---------------- выключение ивента ----------------
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS rb_ny_advent (
+    tg_id BIGINT PRIMARY KEY, last_day DATE NOT NULL,
+    streak INT NOT NULL DEFAULT 0, total_opened INT NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS rb_ny_gift_cd (tg_id BIGINT PRIMARY KEY, last_day DATE NOT NULL);
+CREATE TABLE IF NOT EXISTS rb_ny_faction (
+    tg_id BIGINT PRIMARY KEY, side TEXT NOT NULL,
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS rb_ny_heist_cd (tg_id BIGINT PRIMARY KEY, last_day DATE NOT NULL);
+CREATE TABLE IF NOT EXISTS rb_ny_heist (
+    id BIGSERIAL PRIMARY KEY, thief BIGINT NOT NULL, victim BIGINT NOT NULL,
+    amount BIGINT NOT NULL, chat_id BIGINT, status TEXT NOT NULL DEFAULT 'active',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), deadline TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ);
+CREATE INDEX IF NOT EXISTS rb_ny_heist_active_idx ON rb_ny_heist (status) WHERE status='active';
+CREATE INDEX IF NOT EXISTS rb_ny_heist_victim_idx ON rb_ny_heist (victim) WHERE status='active';
+"""
+
+_ACH_SQL = """
+INSERT INTO rb_achievements (code, title, description, hidden, is_event, trigger_type,
+    trigger_target, progress_style, rewards) VALUES
+ ('ny_first_gift', 'Первый подарок', 'Открыть первый новогодний подарок', FALSE, TRUE,
+  'ny_gifts_opened', 1, 'fraction',
+  '[{"type":"title","title_name":"Открывашка подарков"}]'::jsonb),
+ ('ny_advent_full', 'Марафонец адвента', 'Открыть 24 дня адвент-календаря', FALSE, TRUE,
+  'ny_advent_days', 24, 'fraction',
+  '[{"type":"title","title_name":"Дух Рождества"}]'::jsonb),
+ ('ny_coal_king', 'Король Углей', 'Накопить 100 углей', FALSE, TRUE,
+  'ny_coals_total', 100, 'fraction',
+  '[{"type":"title","title_name":"Король Углей"}]'::jsonb),
+ ('ny_grinch_heists', 'Гринч-налётчик', 'Успешно ограбить 10 раз', FALSE, TRUE,
+  'ny_heists_done', 10, 'fraction',
+  '[{"type":"title","title_name":"Главный Гринч"}]'::jsonb)
+ON CONFLICT (code) DO NOTHING;
+"""
+
+
+async def ensure_schema() -> None:
+    """Идемпотентно создать таблицы и ивент-достижения Нового года при старте.
+    Чтобы ивент работал без ручного наката setup.sql. Безопасно звать каждый запуск."""
+    try:
+        await db.pool().execute(_SCHEMA_SQL)
+        try:
+            await db.pool().execute(_ACH_SQL)   # зависит от столбца is_event (есть с v242)
+        except Exception as e:
+            log.warning("ny ensure_schema achievements: %s", e)
+        log.info("newyear: схема ивента проверена/создана")
+    except Exception as e:
+        log.warning("ny ensure_schema: %s", e)
+
+
 async def cleanup_all() -> None:
     """Завершить висящие налёты при выключенном ивенте (деньги не трогаем)."""
     try:

@@ -198,6 +198,8 @@ async def main():
         from services import curses as _curses
         asyncio.create_task(_curses.cleanup_all())
     if NY_EVENT_ENABLED:
+        from services import newyear as _ny
+        await _ny.ensure_schema()            # сам создаёт таблицы ивента, без ручного setup.sql
         from handlers import newyear as ny_h
         asyncio.create_task(ny_h.ny_worker(bot))
     else:
