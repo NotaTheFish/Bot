@@ -1,0 +1,433 @@
+"""
+Новогодний ивент «Санта против Гринча».
+
+Валюты ивента живут в rb_balances как обычные currency:
+  • 🎁 gifts  — подарки (добрая сторона, копишь за активность, тратишь у Санты)
+  • ⚫ coals  — угли (сторона Гринча, трофей; тратишь в магазине Гринча)
+
+Механики:
+  • Адвент-календарь — одно открытие в сутки, растущий стрик, джекпоты 24 и 31.
+  • !подарок — мешок Санты раз в сутки: подарки или угли (шансы как у !шайн).
+  • Фракции Санта / Гринч — выбор стороны, лидерборды, перки.
+  • Грабёж Гринча — ворует 🎁 у жертвы (окно на защиту), только для фракции Гринча.
+  • Мешок Санты — кейсы за подарки/угли, крутишь — лут.
+  • Магазины Санты (за 🎁) и Гринча (за ⚫) — фиксированные каталоги.
+  • Голос Санты/Гринча (ElevenLabs) — отправляет хендлер в ключевые моменты.
+
+Выключается флагом config.NY_EVENT_ENABLED (как хэллоуинский BOO_EVENT_ENABLED).
+"""
+import logging
+import secrets
+import time as _time
+from datetime import datetime, timedelta, timezone
+
+import asyncpg
+
+import db
+
+log = logging.getLogger("refbot")
+
+MSK = timezone(timedelta(hours=3))
+
+GIFT = "gifts"
+COAL = "coals"
+E_GIFT = "🎁"
+E_COAL = "⚫"
+E_TREE = "🎄"
+SANTA = "santa"
+GRINCH = "grinch"
+
+HEIST_WINDOW_MIN = 3        # окно на защиту от грабежа
+HEIST_PCT = 20             # сколько % подарков жертвы уводит грабёж
+HEIST_CAP = 50             # но не больше стольких 🎁 за раз
+HEIST_MIN_VICTIM = 5       # у кого меньше — не трогаем
+
+
+def _now_msk() -> datetime:
+    return datetime.now(MSK)
+
+
+def _today() -> "datetime.date":
+    return _now_msk().date()
+
+
+def next_midnight_msk() -> datetime:
+    now = _now_msk()
+    t = (now + timedelta(days=1)).date()
+    return datetime(t.year, t.month, t.day, 0, 0, 0, tzinfo=MSK).astimezone(timezone.utc)
+
+
+def fmt(n: int) -> str:
+    return f"{int(n):,}".replace(",", " ")
+
+
+# ---------------- баланс валют ивента ----------------
+async def gifts(uid: int) -> int:
+    return await db.balance(uid, GIFT)
+
+
+async def coals(uid: int) -> int:
+    return await db.balance(uid, COAL)
+
+
+async def _grant(uid: int, currency: str, amount: int, reason: str, idem: str) -> None:
+    if amount == 0:
+        return
+    async with db.pool().acquire() as conn:
+        async with conn.transaction():
+            await db.apply(conn, uid, currency, amount, reason, idem)
+
+
+async def _spend(uid: int, currency: str, amount: int, reason: str, idem: str) -> bool:
+    """Списать валюту. False — не хватило."""
+    try:
+        async with db.pool().acquire() as conn:
+            async with conn.transaction():
+                await db.apply(conn, uid, currency, -amount, reason, idem)
+        return True
+    except asyncpg.CheckViolationError:
+        return False
+
+
+async def _bump(uid: int, counter: str, delta: int = 1) -> None:
+    try:
+        from services import counters as _c
+        await _c.bump(uid, counter, delta)
+    except Exception:
+        pass
+
+
+async def _bump_max(uid: int, counter: str, value: int) -> None:
+    try:
+        from services import counters as _c
+        await _c.bump_max(uid, counter, value)
+    except Exception:
+        pass
+
+
+# ---------------- фракции ----------------
+async def get_side(uid: int) -> str | None:
+    return await db.pool().fetchval("SELECT side FROM rb_ny_faction WHERE tg_id=$1", uid)
+
+
+async def join_side(uid: int, side: str) -> None:
+    await db.pool().execute(
+        "INSERT INTO rb_ny_faction (tg_id, side) VALUES ($1,$2) "
+        "ON CONFLICT (tg_id) DO UPDATE SET side=$2", uid, side)
+
+
+async def faction_counts() -> tuple[int, int]:
+    s = await db.pool().fetchval("SELECT count(*) FROM rb_ny_faction WHERE side='santa'") or 0
+    g = await db.pool().fetchval("SELECT count(*) FROM rb_ny_faction WHERE side='grinch'") or 0
+    return s, g
+
+
+async def faction_power() -> tuple[int, int]:
+    """Суммарная «сила» фракций: Санта — всего подарков у своих, Гринч — всего углей."""
+    santa = await db.pool().fetchval(
+        "SELECT COALESCE(sum(b.amount),0) FROM rb_ny_faction f "
+        "JOIN rb_balances b ON b.tg_id=f.tg_id AND b.currency='gifts' WHERE f.side='santa'") or 0
+    grinch = await db.pool().fetchval(
+        "SELECT COALESCE(sum(b.amount),0) FROM rb_ny_faction f "
+        "JOIN rb_balances b ON b.tg_id=f.tg_id AND b.currency='coals' WHERE f.side='grinch'") or 0
+    return int(santa), int(grinch)
+
+
+async def leaderboard(currency: str, limit: int = 10) -> list[dict]:
+    rows = await db.pool().fetch(
+        "SELECT b.tg_id, b.amount FROM rb_balances b "
+        "WHERE b.currency=$1 AND b.amount>0 ORDER BY b.amount DESC LIMIT $2", currency, limit)
+    return [dict(r) for r in rows]
+
+
+# ---------------- адвент-календарь ----------------
+def _advent_reward(day: int, streak: int, santa: bool) -> tuple[dict, bool]:
+    """Награда за день адвента. day 1..31, streak>=1. Возвращает (награды, джекпот)."""
+    jackpot = day in (24, 31)
+    base = 2 + day // 4 + min(streak, 7)          # растёт к концу месяца и со стриком
+    if santa:
+        base = int(base * 1.1) + 1                 # перк Санты: +10%
+    out = {GIFT: base}
+    if jackpot:
+        out[GIFT] = base + 25
+        out["coins"] = 500_000                     # праздничный дроп валюты
+    elif secrets.randbelow(100) < 12:
+        out[COAL] = 1 + secrets.randbelow(3)       # иногда к подаркам падает уголёк
+    return out, jackpot
+
+
+async def advent_open(uid: int) -> tuple[dict | None, str]:
+    """Открыть день адвент-календаря. Раз в сутки (00:00 МСК). Возвращает (инфо, ошибка)."""
+    today = _today()
+    row = await db.pool().fetchrow("SELECT * FROM rb_ny_advent WHERE tg_id=$1", uid)
+    if row and row["last_day"] == today:
+        return None, "Сегодня ты уже открыл окошко адвента. Возвращайся после 00:00 по МСК 🎄"
+    # стрик: вчера открывал — +1, иначе сброс на 1
+    if row and row["last_day"] == today - timedelta(days=1):
+        streak = int(row["streak"]) + 1
+    else:
+        streak = 1
+    total = (int(row["total_opened"]) if row else 0) + 1
+    day = _now_msk().day
+    santa = (await get_side(uid)) == SANTA
+    reward, jackpot = _advent_reward(day, streak, santa)
+    ts = int(_time.time())
+    for cur, amt in reward.items():
+        await _grant(uid, cur, amt, "ny_advent", f"ny_advent:{uid}:{today}:{cur}")
+    await db.pool().execute(
+        "INSERT INTO rb_ny_advent (tg_id, last_day, streak, total_opened) VALUES ($1,$2,$3,$4) "
+        "ON CONFLICT (tg_id) DO UPDATE SET last_day=$2, streak=$3, total_opened=$4",
+        uid, today, streak, total)
+    await _bump_max(uid, "ny_advent_days", total)
+    if reward.get(COAL):
+        await _bump_coal_total(uid)
+    return {"reward": reward, "streak": streak, "day": day, "total": total,
+            "jackpot": jackpot}, ""
+
+
+# ---------------- !подарок (мешок Санты раз в сутки) ----------------
+async def can_gift_today(uid: int) -> bool:
+    from config import UNLIMITED_SPIN_IDS
+    if uid in UNLIMITED_SPIN_IDS:
+        return True
+    d = await db.pool().fetchval("SELECT last_day FROM rb_ny_gift_cd WHERE tg_id=$1", uid)
+    return (not d) or d < _today()
+
+
+async def gift_open(uid: int) -> tuple[dict | None, str]:
+    """!подарок: мешок Санты. Подарки или угли, шансы в духе !шайн."""
+    if not await can_gift_today(uid):
+        return None, "Мешок на сегодня пуст. Загляни к Санте после 00:00 по МСК 🎅"
+    r = secrets.randbelow(100)
+    grinch = (await get_side(uid)) == GRINCH
+    today = _today()
+    res: dict = {}
+    if r < 15:                                   # уголёк (сторона Гринча это любит)
+        amt = 2 + secrets.randbelow(5)
+        if grinch:
+            amt += 2                             # перк Гринча: больше углей
+        await _grant(uid, COAL, amt, "ny_gift", f"ny_gift:{uid}:{today}")
+        await _bump_coal_total(uid)
+        res = {"kind": COAL, "amount": amt}
+    else:
+        if r < 70:
+            amt = 5 + secrets.randbelow(10)
+        elif r < 90:
+            amt = 15 + secrets.randbelow(20)
+        elif r < 98:
+            amt = 40 + secrets.randbelow(40)
+        else:
+            amt = 150 + secrets.randbelow(150)   # джекпот подарков
+        await _grant(uid, GIFT, amt, "ny_gift", f"ny_gift:{uid}:{today}")
+        res = {"kind": GIFT, "amount": amt, "jackpot": r >= 98}
+    await db.pool().execute(
+        "INSERT INTO rb_ny_gift_cd (tg_id, last_day) VALUES ($1,$2) "
+        "ON CONFLICT (tg_id) DO UPDATE SET last_day=$2", uid, today)
+    await _bump(uid, "ny_gifts_opened")
+    return res, ""
+
+
+async def _bump_coal_total(uid: int) -> None:
+    """Обновить пик накопленных углей для достижения «Король Углей»."""
+    await _bump_max(uid, "ny_coals_total", await coals(uid))
+
+
+# ---------------- мешок Санты (кейсы) ----------------
+# tier: (название, валюта_цены, цена, таблица_наград[(вес, валюта, мин, макс)])
+SACKS = {
+    "small": ("🎁 Маленький мешок", GIFT, 20, [
+        (60, GIFT, 10, 30), (25, GIFT, 30, 60), (10, "mushrooms", 50_000, 150_000),
+        (5, COAL, 1, 4)]),
+    "big": ("🎁 Большой мешок", GIFT, 60, [
+        (55, GIFT, 40, 100), (25, GIFT, 100, 200), (12, "coins", 500_000, 1_500_000),
+        (8, COAL, 3, 8)]),
+    "legendary": ("🌟 Легендарный мешок", GIFT, 150, [
+        (50, GIFT, 120, 300), (25, "mushrooms", 300_000, 900_000),
+        (20, "coins", 2_000_000, 5_000_000), (5, "shimcoins", 1, 3)]),
+}
+
+
+def _roll_sack(table: list) -> tuple[str, int]:
+    total = sum(w for w, *_ in table)
+    r = secrets.randbelow(total) + 1
+    acc = 0
+    for w, cur, lo, hi in table:
+        acc += w
+        if r <= acc:
+            return cur, lo + secrets.randbelow(max(1, hi - lo + 1))
+    w, cur, lo, hi = table[-1]
+    return cur, lo
+
+
+async def sack_open(uid: int, tier: str) -> tuple[dict | None, str]:
+    s = SACKS.get(tier)
+    if not s:
+        return None, "Нет такого мешка."
+    name, pay_cur, price, table = s
+    ts = int(_time.time())
+    if not await _spend(uid, pay_cur, price, "ny_sack_buy", f"ny_sack:{uid}:{tier}:{ts}:{secrets.randbelow(10**6)}"):
+        need = E_GIFT if pay_cur == GIFT else E_COAL
+        return None, f"Не хватает {need} на «{name}» (цена {fmt(price)})."
+    cur, amt = _roll_sack(table)
+    await _grant(uid, cur, amt, "ny_sack_win",
+                 f"ny_sackw:{uid}:{tier}:{ts}:{secrets.randbelow(10**6)}")
+    if cur == COAL:
+        await _bump_coal_total(uid)
+    return {"name": name, "cur": cur, "amount": amt}, ""
+
+
+# ---------------- магазины Санты и Гринча ----------------
+# item: (эмодзи+название, валюта, цена, тип, значение)
+#   тип 'cur'   -> value=(currency, amount) выдать валюту
+#   тип 'title' -> value=название титула
+SHOP_SANTA = {
+    "coins_pack": ("🪙 Мешок коинов", GIFT, 40, "cur", ("coins", 2_000_000)),
+    "mush_pack":  ("🍄 Мешок грибов", GIFT, 40, "cur", ("mushrooms", 300_000)),
+    "shim":       ("💠 Шимкоин", GIFT, 120, "cur", ("shimcoins", 1)),
+    "title":      ("🎅 Титул «Любимчик Санты»", GIFT, 200, "title", "Любимчик Санты"),
+}
+SHOP_GRINCH = {
+    "coal2mush":  ("🍄 Обмен углей на грибы", COAL, 10, "cur", ("mushrooms", 150_000)),
+    "coal2coins": ("🪙 Обмен углей на коины", COAL, 10, "cur", ("coins", 1_000_000)),
+    "title":      ("😈 Титул «Приспешник Гринча»", COAL, 50, "title", "Приспешник Гринча"),
+    "king":       ("👑 Титул «Король Углей»", COAL, 150, "title", "Король Углей"),
+}
+
+
+async def shop_buy(uid: int, shop: str, key: str) -> tuple[dict | None, str]:
+    cat = SHOP_SANTA if shop == "santa" else SHOP_GRINCH
+    item = cat.get(key)
+    if not item:
+        return None, "Нет такого товара."
+    name, pay_cur, price, kind, value = item
+    ts = int(_time.time())
+    if not await _spend(uid, pay_cur, price, f"ny_shop_{shop}",
+                        f"ny_shop:{uid}:{shop}:{key}:{ts}:{secrets.randbelow(10**6)}"):
+        need = E_GIFT if pay_cur == GIFT else E_COAL
+        return None, f"Не хватает {need} (цена {fmt(price)})."
+    if kind == "cur":
+        cur, amt = value
+        await _grant(uid, cur, amt, f"ny_shop_{shop}_win",
+                     f"ny_shopw:{uid}:{shop}:{key}:{ts}:{secrets.randbelow(10**6)}")
+        return {"name": name, "cur": cur, "amount": amt}, ""
+    # title
+    try:
+        from services import titles
+        await titles.grant_title_by_name(uid, value, None)
+    except Exception as e:
+        log.warning("ny shop title %s: %s", value, e)
+    return {"name": name, "title": value}, ""
+
+
+# ---------------- грабёж Гринча ----------------
+async def can_heist_today(uid: int) -> bool:
+    from config import UNLIMITED_SPIN_IDS
+    if uid in UNLIMITED_SPIN_IDS:
+        return True
+    d = await db.pool().fetchval("SELECT last_day FROM rb_ny_heist_cd WHERE tg_id=$1", uid)
+    return (not d) or d < _today()
+
+
+async def active_heist_on(uid: int) -> dict | None:
+    r = await db.pool().fetchrow(
+        "SELECT * FROM rb_ny_heist WHERE victim=$1 AND status='active' AND deadline>now() LIMIT 1",
+        uid)
+    return dict(r) if r else None
+
+
+async def start_heist(thief: int, victim: int, chat_id: int) -> tuple[dict | None, str]:
+    if thief == victim:
+        return None, "Сам себя не ограбишь 🙂"
+    if await db.is_banned(thief):
+        return None, "Аккаунт заблокирован."
+    if (await get_side(thief)) != GRINCH:
+        return None, "Грабить может только фракция Гринча. Вступи: <code>!гринч</code>"
+    if not await can_heist_today(thief):
+        return None, "Ты уже грабил сегодня. Следующий налёт — после 00:00 по МСК."
+    if await active_heist_on(victim):
+        return None, "На эту жертву уже идёт налёт — подожди."
+    vg = await gifts(victim)
+    if vg < HEIST_MIN_VICTIM:
+        return None, "У жертвы почти нет подарков — грабить нечего."
+    amount = min(max(1, vg * HEIST_PCT // 100), HEIST_CAP)
+    dl = datetime.now(timezone.utc) + timedelta(minutes=HEIST_WINDOW_MIN)
+    async with db.pool().acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                "INSERT INTO rb_ny_heist_cd (tg_id, last_day) VALUES ($1,$2) "
+                "ON CONFLICT (tg_id) DO UPDATE SET last_day=$2", thief, _today())
+            hid = await conn.fetchval(
+                "INSERT INTO rb_ny_heist (thief, victim, amount, chat_id, deadline) "
+                "VALUES ($1,$2,$3,$4,$5) RETURNING id", thief, victim, amount, chat_id, dl)
+            m = await conn.fetchrow("SELECT * FROM rb_ny_heist WHERE id=$1", hid)
+    return dict(m), ""
+
+
+async def defend_heist(victim: int) -> tuple[dict | None, str]:
+    """Жертва отбивает налёт. Гринч уходит ни с чем и роняет уголёк жертве."""
+    async with db.pool().acquire() as conn:
+        async with conn.transaction():
+            r = await conn.fetchrow(
+                "SELECT * FROM rb_ny_heist WHERE victim=$1 AND status='active' AND deadline>now() "
+                "FOR UPDATE", victim)
+            if not r:
+                return None, "Тебя сейчас никто не грабит."
+            await conn.execute(
+                "UPDATE rb_ny_heist SET status='defended', finished_at=now() WHERE id=$1", r["id"])
+            # приятный бонус за защиту — уголёк с Гринча «выпал» жертве
+            await db.apply(conn, victim, COAL, 1, "ny_heist_defend", f"ny_hd:{r['id']}")
+    await _bump_coal_total(victim)
+    return dict(r), ""
+
+
+async def expire_heists() -> list[dict]:
+    """Истёкшие налёты -> успех: уводим 🎁 у жертвы вору. Возвращает завершённые."""
+    out = []
+    try:
+        rows = await db.pool().fetch(
+            "SELECT * FROM rb_ny_heist WHERE status='active' AND deadline<now()")
+    except asyncpg.UndefinedTableError:
+        return out
+    for r in rows:
+        try:
+            async with db.pool().acquire() as conn:
+                async with conn.transaction():
+                    lock = await conn.fetchrow(
+                        "SELECT * FROM rb_ny_heist WHERE id=$1 AND status='active' FOR UPDATE",
+                        r["id"])
+                    if not lock:
+                        continue
+                    vg = await conn.fetchval(
+                        "SELECT COALESCE(amount,0) FROM rb_balances WHERE tg_id=$1 AND currency='gifts'",
+                        r["victim"]) or 0
+                    take = min(int(r["amount"]), int(vg))
+                    status = "success" if take > 0 else "defended"
+                    if take > 0:
+                        await db.apply(conn, r["victim"], GIFT, -take, "ny_heist_loss",
+                                       f"ny_hl:{r['id']}", allow_negative=True)
+                        await db.apply(conn, r["thief"], GIFT, take, "ny_heist_win",
+                                       f"ny_hw:{r['id']}")
+                    await conn.execute(
+                        "UPDATE rb_ny_heist SET status=$2, finished_at=now() WHERE id=$1",
+                        r["id"], status)
+            m = dict(r)
+            m["taken"] = take
+            m["status"] = status
+            if take > 0:
+                await _bump(r["thief"], "ny_heists_done")
+            out.append(m)
+        except Exception as e:
+            log.warning("ny expire_heists %s: %s", r["id"], e)
+    return out
+
+
+# ---------------- выключение ивента ----------------
+async def cleanup_all() -> None:
+    """Завершить висящие налёты при выключенном ивенте (деньги не трогаем)."""
+    try:
+        await db.pool().execute(
+            "UPDATE rb_ny_heist SET status='cancelled', finished_at=now() WHERE status='active'")
+    except asyncpg.UndefinedTableError:
+        pass
+    except Exception as e:
+        log.warning("ny cleanup_all: %s", e)

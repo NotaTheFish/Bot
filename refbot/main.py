@@ -150,10 +150,13 @@ async def main():
     dp.include_router(piggy_ui.router)
     from handlers import steal as steal_h
     dp.include_router(steal_h.router)
-    from config import BOO_EVENT_ENABLED
+    from config import BOO_EVENT_ENABLED, NY_EVENT_ENABLED
     if BOO_EVENT_ENABLED:
         from handlers import boo as boo_h
         dp.include_router(boo_h.router)
+    if NY_EVENT_ENABLED:
+        from handlers import newyear as ny_h
+        dp.include_router(ny_h.router)
     from handlers import secret_words
     dp.include_router(secret_words.router)
 
@@ -186,7 +189,7 @@ async def main():
     asyncio.create_task(navy_game.timeout_worker(bot))
     from handlers import steal as steal_h
     asyncio.create_task(steal_h.steal_worker(bot))
-    from config import BOO_EVENT_ENABLED
+    from config import BOO_EVENT_ENABLED, NY_EVENT_ENABLED
     if BOO_EVENT_ENABLED:
         from handlers import boo as boo_h
         asyncio.create_task(boo_h.boo_worker(bot))
@@ -194,6 +197,12 @@ async def main():
         # ивент выключен — снять все висящие проклятия один раз при старте
         from services import curses as _curses
         asyncio.create_task(_curses.cleanup_all())
+    if NY_EVENT_ENABLED:
+        from handlers import newyear as ny_h
+        asyncio.create_task(ny_h.ny_worker(bot))
+    else:
+        from services import newyear as _ny
+        asyncio.create_task(_ny.cleanup_all())
     from handlers import salary as salary_h
     asyncio.create_task(salary_h.salary_worker(bot))
     await bot.delete_webhook(drop_pending_updates=True)

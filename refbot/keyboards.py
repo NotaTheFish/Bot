@@ -11,7 +11,8 @@ async def main_menu(currency: str, is_admin: bool,
                     show_offers: bool = False,
                     in_group: bool = False,
                     eph_on: bool = False,
-                    show_payout: bool = False) -> InlineKeyboardMarkup:
+                    show_payout: bool = False,
+                    show_ny: bool = False) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     await btn(kb, "Профиль", "profile", "profile")
     await btn(kb, "Моя ссылка", "mylink", "link")
@@ -25,6 +26,8 @@ async def main_menu(currency: str, is_admin: bool,
     await btn(kb, "🏦 Банк", "bank"); sections.append(1)
     await btn(kb, "🛒 Магазин", "shop_open"); sections.append(1)
     await btn(kb, "🐷 Копилки", "piggy_open"); sections.append(1)
+    if show_ny:
+        await btn(kb, "🎄 Новый год", "ny_open"); sections.append(1)
     if show_offers:
         await btn(kb, "🏷 Предложения", "off_my"); sections.append(1)
     if show_casino:

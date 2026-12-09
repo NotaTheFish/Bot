@@ -665,6 +665,11 @@ EXPECTED_TABLES = [
     "rb_curses",
     "rb_boo",
     "rb_boo_cd",
+    "rb_ny_advent",
+    "rb_ny_gift_cd",
+    "rb_ny_faction",
+    "rb_ny_heist_cd",
+    "rb_ny_heist",
 ]
 
 

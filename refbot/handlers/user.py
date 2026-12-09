@@ -174,7 +174,8 @@ async def _menu_markup(uid: int, in_group: bool):
                               show_offers=await _has_live_offers(uid),
                               in_group=in_group,
                               eph_on=menu_owner.wants_ephemeral(uid) if in_group else False,
-                              show_payout=await _show_payout(uid))
+                              show_payout=await _show_payout(uid),
+                              show_ny=__import__("config").NY_EVENT_ENABLED)
 
 
 async def _open_menu(msg, uid: int, header="🏠 <b>Главное меню</b>"):
@@ -352,7 +353,8 @@ async def cb_toggle(c: CallbackQuery):
     await c.message.edit_reply_markup(reply_markup=await kb.main_menu(new, is_adm,
         show_casino=await casino_svc.visible(c.from_user.id),
                                         show_offers=await _has_live_offers(c.from_user.id),
-                                        show_payout=await _show_payout(c.from_user.id)))
+                                        show_payout=await _show_payout(c.from_user.id),
+                                        show_ny=__import__("config").NY_EVENT_ENABLED))
     await c.answer(
         f"Теперь получаешь: {await settings.label(new)}\n"
         f"Старый баланс никуда не делся. Уже висящие холды остаются в прежней валюте.",

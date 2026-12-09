@@ -85,6 +85,11 @@ C_PVP_WIN_STREAK = "pvp_win_streak"
 C_TITLES = "titles"
 C_ACH_DONE = "ach_done"
 C_ALL_CURSES = "all_curses"          # собрать все проклятия одновременно (разом)
+# Новогодний ивент
+C_NY_GIFTS_OPENED = "ny_gifts_opened"   # открыто новогодних подарков (!подарок)
+C_NY_ADVENT_DAYS = "ny_advent_days"     # дней открыто в адвент-календаре
+C_NY_COALS_TOTAL = "ny_coals_total"     # всего углей накоплено (пик)
+C_NY_HEISTS_DONE = "ny_heists_done"     # успешных грабежей Гринча
 
 
 async def bump(uid: int, counter_type: str, delta: int = 1) -> int:
@@ -239,6 +244,10 @@ TRIGGER_LABELS = {
     C_TITLES: "Получено титулов",
     C_ACH_DONE: "Выполнено достижений",
     C_ALL_CURSES: "🔮 Собрать все проклятия разом",
+    C_NY_GIFTS_OPENED: "🎁 Открыть новогодних подарков",
+    C_NY_ADVENT_DAYS: "🎄 Дней адвент-календаря",
+    C_NY_COALS_TOTAL: "⚫ Накопить углей",
+    C_NY_HEISTS_DONE: "😈 Успешных грабежей Гринча",
 }
 
 

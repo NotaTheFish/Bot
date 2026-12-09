@@ -840,6 +840,67 @@ ALTER TABLE rb_giveaways ADD COLUMN IF NOT EXISTS title_html TEXT;
 ALTER TABLE rb_giveaways ADD COLUMN IF NOT EXISTS announce_photo TEXT;
 ALTER TABLE rb_giveaways ADD COLUMN IF NOT EXISTS finish_photo TEXT;
 
+-- ---------- Новогодний ивент «Санта против Гринча» ----------
+-- Валюты ивента (🎁 подарки, ⚫ угли) живут в rb_balances как обычные currency —
+-- отдельных таблиц под них не нужно.
+
+-- Адвент-календарь: одно открытие в сутки (сброс 00:00 МСК), стрик и всего открыто.
+CREATE TABLE IF NOT EXISTS rb_ny_advent (
+    tg_id        BIGINT PRIMARY KEY,
+    last_day     DATE NOT NULL,
+    streak       INT NOT NULL DEFAULT 0,
+    total_opened INT NOT NULL DEFAULT 0
+);
+
+-- Кулдаун команды !подарок (раз в сутки, сброс 00:00 МСК).
+CREATE TABLE IF NOT EXISTS rb_ny_gift_cd (
+    tg_id    BIGINT PRIMARY KEY,
+    last_day DATE NOT NULL
+);
+
+-- Фракция игрока на сезон: 'santa' или 'grinch'.
+CREATE TABLE IF NOT EXISTS rb_ny_faction (
+    tg_id     BIGINT PRIMARY KEY,
+    side      TEXT NOT NULL,
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Грабёж Гринча: ворует 🎁 у жертвы. Кулдаун вора — раз в сутки.
+CREATE TABLE IF NOT EXISTS rb_ny_heist_cd (
+    tg_id    BIGINT PRIMARY KEY,
+    last_day DATE NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rb_ny_heist (
+    id         BIGSERIAL PRIMARY KEY,
+    thief      BIGINT NOT NULL,
+    victim     BIGINT NOT NULL,
+    amount     BIGINT NOT NULL,
+    chat_id    BIGINT,
+    status     TEXT NOT NULL DEFAULT 'active',   -- active|success|defended|cancelled
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deadline   TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS rb_ny_heist_active_idx ON rb_ny_heist (status) WHERE status='active';
+CREATE INDEX IF NOT EXISTS rb_ny_heist_victim_idx ON rb_ny_heist (victim) WHERE status='active';
+
+-- Ивентовые достижения Нового года (скрыто-ивентовые, награда — титул-сувенир).
+INSERT INTO rb_achievements (code, title, description, hidden, is_event, trigger_type,
+                            trigger_target, progress_style, rewards) VALUES
+ ('ny_first_gift', 'Первый подарок', 'Открыть первый новогодний подарок', FALSE, TRUE,
+  'ny_gifts_opened', 1, 'fraction',
+  '[{"type":"title","title_name":"Открывашка подарков"}]'::jsonb),
+ ('ny_advent_full', 'Марафонец адвента', 'Открыть 24 дня адвент-календаря', FALSE, TRUE,
+  'ny_advent_days', 24, 'fraction',
+  '[{"type":"title","title_name":"Дух Рождества"}]'::jsonb),
+ ('ny_coal_king', 'Король Углей', 'Накопить 100 углей', FALSE, TRUE,
+  'ny_coals_total', 100, 'fraction',
+  '[{"type":"title","title_name":"Король Углей"}]'::jsonb),
+ ('ny_grinch_heists', 'Гринч-налётчик', 'Успешно ограбить 10 раз', FALSE, TRUE,
+  'ny_heists_done', 10, 'fraction',
+  '[{"type":"title","title_name":"Главный Гринч"}]'::jsonb)
+ON CONFLICT (code) DO NOTHING;
+
 -- ---------- 5. Проверка ----------
 SELECT
   (SELECT count(*) FROM pg_tables WHERE tablename ~ '^rb_')                   AS tables_expect_45,
