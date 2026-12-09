@@ -27,7 +27,7 @@ async def main_menu(currency: str, is_admin: bool,
     await btn(kb, "🛒 Магазин", "shop_open"); sections.append(1)
     await btn(kb, "🐷 Копилки", "piggy_open"); sections.append(1)
     if show_ny:
-        await btn(kb, "🎄 Новый год", "ny_open"); sections.append(1)
+        await btn(kb, "⛄ Новый год", "ny_open"); sections.append(1)
     if show_offers:
         await btn(kb, "🏷 Предложения", "off_my"); sections.append(1)
     if show_casino:

@@ -2,16 +2,16 @@
 Новогодний ивент «Санта против Гринча».
 
 Валюты ивента живут в rb_balances как обычные currency:
-  • 🎁 gifts  — подарки (добрая сторона, копишь за активность, тратишь у Санты)
-  • ⚫ coals  — угли (сторона Гринча, трофей; тратишь в магазине Гринча)
+  • 🧦 gifts  — подарки (добрая сторона, копишь за активность, тратишь у Санты)
+  • 🩶 coals  — угли (сторона Гринча, трофей; тратишь в магазине Гринча)
 
 Механики:
   • Адвент-календарь — одно открытие в сутки, растущий стрик, джекпоты 24 и 31.
   • !подарок — мешок Санты раз в сутки: подарки или угли (шансы как у !шайн).
   • Фракции Санта / Гринч — выбор стороны, лидерборды, перки.
-  • Грабёж Гринча — ворует 🎁 у жертвы (окно на защиту), только для фракции Гринча.
+  • Грабёж Гринча — ворует 🧦 у жертвы (окно на защиту), только для фракции Гринча.
   • Мешок Санты — кейсы за подарки/угли, крутишь — лут.
-  • Магазины Санты (за 🎁) и Гринча (за ⚫) — фиксированные каталоги.
+  • Магазины Санты (за 🧦) и Гринча (за 🩶) — фиксированные каталоги.
   • Голос Санты/Гринча (ElevenLabs) — отправляет хендлер в ключевые моменты.
 
 Выключается флагом config.NY_EVENT_ENABLED (как хэллоуинский BOO_EVENT_ENABLED).
@@ -31,15 +31,15 @@ MSK = timezone(timedelta(hours=3))
 
 GIFT = "gifts"
 COAL = "coals"
-E_GIFT = "🎁"
-E_COAL = "⚫"
-E_TREE = "🎄"
+E_GIFT = "🧦"
+E_COAL = "🩶"
+E_TREE = "⛄"
 SANTA = "santa"
 GRINCH = "grinch"
 
 HEIST_WINDOW_MIN = 3        # окно на защиту от грабежа
 HEIST_PCT = 20             # сколько % подарков жертвы уводит грабёж
-HEIST_CAP = 50             # но не больше стольких 🎁 за раз
+HEIST_CAP = 50             # но не больше стольких 🧦 за раз
 HEIST_MIN_VICTIM = 5       # у кого меньше — не трогаем
 
 
@@ -161,7 +161,7 @@ async def advent_open(uid: int) -> tuple[dict | None, str]:
     today = _today()
     row = await db.pool().fetchrow("SELECT * FROM rb_ny_advent WHERE tg_id=$1", uid)
     if row and row["last_day"] == today:
-        return None, "Сегодня ты уже открыл окошко адвента. Возвращайся после 00:00 по МСК 🎄"
+        return None, "Сегодня ты уже открыл окошко адвента. Возвращайся после 00:00 по МСК ⛄"
     # стрик: вчера открывал — +1, иначе сброс на 1
     if row and row["last_day"] == today - timedelta(days=1):
         streak = int(row["streak"]) + 1
@@ -197,16 +197,17 @@ async def can_gift_today(uid: int) -> bool:
 async def gift_open(uid: int) -> tuple[dict | None, str]:
     """!подарок: мешок Санты. Подарки или угли, шансы в духе !шайн."""
     if not await can_gift_today(uid):
-        return None, "Мешок на сегодня пуст. Загляни к Санте после 00:00 по МСК 🎅"
+        return None, "Мешок на сегодня пуст. Загляни к Санте после 00:00 по МСК 🧝"
     r = secrets.randbelow(100)
     grinch = (await get_side(uid)) == GRINCH
     today = _today()
+    op = secrets.token_hex(6)   # уникум на крутку: при безлимите админа баланс не дедупится
     res: dict = {}
     if r < 15:                                   # уголёк (сторона Гринча это любит)
         amt = 2 + secrets.randbelow(5)
         if grinch:
             amt += 2                             # перк Гринча: больше углей
-        await _grant(uid, COAL, amt, "ny_gift", f"ny_gift:{uid}:{today}")
+        await _grant(uid, COAL, amt, "ny_gift", f"ny_gift:{uid}:{today}:{op}")
         await _bump_coal_total(uid)
         res = {"kind": COAL, "amount": amt}
     else:
@@ -218,7 +219,7 @@ async def gift_open(uid: int) -> tuple[dict | None, str]:
             amt = 40 + secrets.randbelow(40)
         else:
             amt = 150 + secrets.randbelow(150)   # джекпот подарков
-        await _grant(uid, GIFT, amt, "ny_gift", f"ny_gift:{uid}:{today}")
+        await _grant(uid, GIFT, amt, "ny_gift", f"ny_gift:{uid}:{today}:{op}")
         res = {"kind": GIFT, "amount": amt, "jackpot": r >= 98}
     await db.pool().execute(
         "INSERT INTO rb_ny_gift_cd (tg_id, last_day) VALUES ($1,$2) "
@@ -235,13 +236,13 @@ async def _bump_coal_total(uid: int) -> None:
 # ---------------- мешок Санты (кейсы) ----------------
 # tier: (название, валюта_цены, цена, таблица_наград[(вес, валюта, мин, макс)])
 SACKS = {
-    "small": ("🎁 Маленький мешок", GIFT, 20, [
+    "small": ("🧦 Маленький мешок", GIFT, 20, [
         (60, GIFT, 10, 30), (25, GIFT, 30, 60), (10, "mushrooms", 50_000, 150_000),
         (5, COAL, 1, 4)]),
-    "big": ("🎁 Большой мешок", GIFT, 60, [
+    "big": ("🧦 Большой мешок", GIFT, 60, [
         (55, GIFT, 40, 100), (25, GIFT, 100, 200), (12, "coins", 500_000, 1_500_000),
         (8, COAL, 3, 8)]),
-    "legendary": ("🌟 Легендарный мешок", GIFT, 150, [
+    "legendary": ("🎇 Легендарный мешок", GIFT, 150, [
         (50, GIFT, 120, 300), (25, "mushrooms", 300_000, 900_000),
         (20, "coins", 2_000_000, 5_000_000), (5, "shimcoins", 1, 3)]),
 }
@@ -284,12 +285,12 @@ SHOP_SANTA = {
     "coins_pack": ("🪙 Мешок коинов", GIFT, 40, "cur", ("coins", 2_000_000)),
     "mush_pack":  ("🍄 Мешок грибов", GIFT, 40, "cur", ("mushrooms", 300_000)),
     "shim":       ("💠 Шимкоин", GIFT, 120, "cur", ("shimcoins", 1)),
-    "title":      ("🎅 Титул «Любимчик Санты»", GIFT, 200, "title", "Любимчик Санты"),
+    "title":      ("🧝 Титул «Любимчик Санты»", GIFT, 200, "title", "Любимчик Санты"),
 }
 SHOP_GRINCH = {
     "coal2mush":  ("🍄 Обмен углей на грибы", COAL, 10, "cur", ("mushrooms", 150_000)),
     "coal2coins": ("🪙 Обмен углей на коины", COAL, 10, "cur", ("coins", 1_000_000)),
-    "title":      ("😈 Титул «Приспешник Гринча»", COAL, 50, "title", "Приспешник Гринча"),
+    "title":      ("🥀 Титул «Приспешник Гринча»", COAL, 50, "title", "Приспешник Гринча"),
     "king":       ("👑 Титул «Король Углей»", COAL, 150, "title", "Король Углей"),
 }
 
@@ -381,7 +382,7 @@ async def defend_heist(victim: int) -> tuple[dict | None, str]:
 
 
 async def expire_heists() -> list[dict]:
-    """Истёкшие налёты -> успех: уводим 🎁 у жертвы вору. Возвращает завершённые."""
+    """Истёкшие налёты -> успех: уводим 🧦 у жертвы вору. Возвращает завершённые."""
     out = []
     try:
         rows = await db.pool().fetch(

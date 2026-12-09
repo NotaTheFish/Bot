@@ -6,7 +6,7 @@
   !адвент                — открыть окошко адвент-календаря (раз в сутки)
   !подарок               — мешок Санды раз в сутки (подарки или угли)
   !санта / !гринч        — выбрать фракцию
-  !отнять (реплай/@ник)  — грабёж Гринча: увести 🎁 у жертвы
+  !отнять (реплай/@ник)  — грабёж Гринча: увести 🧦 у жертвы
   !отбить                — отбить налёт на себя
   !подарки / !угли       — баланс валют ивента
   !рейтинг               — лидерборды и сила фракций
@@ -37,7 +37,7 @@ async def _send_voice(bot, chat_id: int, which: str, caption: str = "") -> None:
     Отправляем как audio (mp3-совместимо); голосовой бабл требует ogg/opus."""
     from config import NY_VOICE_SANTA, NY_VOICE_GRINCH
     path = NY_VOICE_SANTA if which == "santa" else NY_VOICE_GRINCH
-    title = "🎅 Санта" if which == "santa" else "😈 Гринч"
+    title = "🧝 Санта" if which == "santa" else "🥀 Гринч"
     with contextlib.suppress(Exception):
         if path and os.path.exists(path):
             await bot.send_audio(chat_id, FSInputFile(path), title=title,
@@ -65,19 +65,19 @@ async def _target(msg: Message):
 async def _hub(uid: int):
     g, c = await ny.gifts(uid), await ny.coals(uid)
     side = await ny.get_side(uid)
-    side_txt = {"santa": "🎅 Санта", "grinch": "😈 Гринч"}.get(side, "— не выбрана —")
-    text = (f"🎄 <b>Новый год: Санта против Гринча</b>\n\n"
+    side_txt = {"santa": "🧝 Санта", "grinch": "🥀 Гринч"}.get(side, "— не выбрана —")
+    text = (f"⛄ <b>Новый год: Санта против Гринча</b>\n\n"
             f"{ny.E_GIFT} Подарки: <b>{ny.fmt(g)}</b>\n"
             f"{ny.E_COAL} Угли: <b>{ny.fmt(c)}</b>\n"
             f"Фракция: <b>{side_txt}</b>\n\n"
             f"Открывай адвент каждый день, тряси мешок Санты, вступай в сторону "
             f"и качай лидерборд. Гринчи грабят подарки, добряки копят доброту!")
     kb = InlineKeyboardBuilder()
-    await btn(kb, "🎄 Адвент-календарь", "ny_advent")
-    await btn(kb, "🎅 Мешок Санты (!подарок)", "ny_gift")
-    await btn(kb, "🎁 Мешки-кейсы", "ny_sacks")
-    await btn(kb, "🛍 Магазин Санты", "ny_shop:santa")
-    await btn(kb, "🖤 Магазин Гринча", "ny_shop:grinch")
+    await btn(kb, "⛄ Адвент-календарь", "ny_advent")
+    await btn(kb, "🧝 Мешок Санты (!подарок)", "ny_gift")
+    await btn(kb, "🧦 Мешки-кейсы", "ny_sacks")
+    await btn(kb, "🛷 Магазин Санты", "ny_shop:santa")
+    await btn(kb, "🪓 Магазин Гринча", "ny_shop:grinch")
     await btn(kb, "⚔️ Выбрать фракцию", "ny_faction")
     await btn(kb, "🏆 Рейтинг", "ny_rating")
     await btn(kb, "Назад", "menu", "back")
@@ -105,8 +105,8 @@ async def _do_advent(bot, chat_id: int, uid: int, reply_msg=None):
     info, err = await ny.advent_open(uid)
     if err:
         if reply_msg:
-            return await ui.reply(reply_msg, f"🎄 {err}")
-        return await ui.send(bot, chat_id, f"🎄 {err}")
+            return await ui.reply(reply_msg, f"⛄ {err}")
+        return await ui.send(bot, chat_id, f"⛄ {err}")
     rew = info["reward"]
     parts = []
     if rew.get(ny.GIFT):
@@ -115,12 +115,12 @@ async def _do_advent(bot, chat_id: int, uid: int, reply_msg=None):
         parts.append(f"🪙 +{ny.fmt(rew['coins'])} коинов")
     if rew.get(ny.COAL):
         parts.append(f"{ny.E_COAL} +{rew[ny.COAL]} углей")
-    head = "🌟 <b>ДЖЕКПОТ АДВЕНТА!</b>\n\n" if info["jackpot"] else "🎄 <b>Окошко адвента открыто!</b>\n\n"
+    head = "🎇 <b>ДЖЕКПОТ АДВЕНТА!</b>\n\n" if info["jackpot"] else "⛄ <b>Окошко адвента открыто!</b>\n\n"
     text = (head + "\n".join(parts) +
             f"\n\n🔥 Стрик: <b>{info['streak']}</b> дн.  ·  всего открыто: {info['total']}")
     await ui.send(bot, chat_id, text)
     if info["jackpot"]:
-        await _send_voice(bot, chat_id, "santa", "🎅 Хо-хо-хо!")
+        await _send_voice(bot, chat_id, "santa", "🧝 Хо-хо-хо!")
 
 
 @router.message(F.chat.type.in_(_GROUP), F.text.func(_first({"!адвент", "/адвент"})))
@@ -140,21 +140,21 @@ async def _do_gift(bot, chat_id: int, uid: int, reply_msg=None):
     res, err = await ny.gift_open(uid)
     if err:
         if reply_msg:
-            return await ui.reply(reply_msg, f"🎅 {err}")
-        return await ui.send(bot, chat_id, f"🎅 {err}")
+            return await ui.reply(reply_msg, f"🧝 {err}")
+        return await ui.send(bot, chat_id, f"🧝 {err}")
     name = await profile.display_name(uid)
     if res["kind"] == ny.COAL:
         text = (f"{ny.E_COAL} <b>Уголёк!</b>\n\n{name} вытряхнул из мешка "
-                f"<b>{res['amount']}</b> угля. Гринч доволен 😈")
+                f"<b>{res['amount']}</b> угля. Гринч доволен 🥀")
     elif res.get("jackpot"):
-        text = (f"🌟 <b>ДЖЕКПОТ!</b>\n\n{name} урвал <b>{ny.fmt(res['amount'])}</b> "
+        text = (f"🎇 <b>ДЖЕКПОТ!</b>\n\n{name} урвал <b>{ny.fmt(res['amount'])}</b> "
                 f"{ny.E_GIFT} подарков из мешка Санты!")
     else:
         text = (f"{ny.E_GIFT} <b>Подарок!</b>\n\n{name} получил "
                 f"<b>{ny.fmt(res['amount'])}</b> подарков.")
     await ui.send(bot, chat_id, text)
     if res.get("jackpot"):
-        await _send_voice(bot, chat_id, "santa", "🎅 Хо-хо-хо!")
+        await _send_voice(bot, chat_id, "santa", "🧝 Хо-хо-хо!")
 
 
 @router.message(F.chat.type.in_(_GROUP), F.text.func(_first({"!подарок", "/подарок"})))
@@ -174,10 +174,10 @@ async def _join(bot, chat_id: int, uid: int, side: str, reply_msg=None):
     await ny.join_side(uid, side)
     name = await profile.display_name(uid)
     if side == ny.SANTA:
-        t = (f"🎅 {name} встал на сторону <b>Санты</b>! +10% к подаркам адвента, "
+        t = (f"🧝 {name} встал на сторону <b>Санты</b>! +10% к подаркам адвента, "
              f"копи доброту и подарки.")
     else:
-        t = (f"😈 {name} примкнул к <b>Гринчу</b>! Теперь можно грабить подарки "
+        t = (f"🥀 {name} примкнул к <b>Гринчу</b>! Теперь можно грабить подарки "
              f"(<code>!отнять</code>) и ты ловишь больше углей.")
     if reply_msg:
         await ui.reply(reply_msg, t)
@@ -201,14 +201,14 @@ async def cmd_grinch(msg: Message):
 async def cb_faction(c: CallbackQuery):
     s, g = await ny.faction_counts()
     kb = InlineKeyboardBuilder()
-    await btn(kb, f"🎅 Санта ({s})", "ny_join:santa")
-    await btn(kb, f"😈 Гринч ({g})", "ny_join:grinch")
+    await btn(kb, f"🧝 Санта ({s})", "ny_join:santa")
+    await btn(kb, f"🥀 Гринч ({g})", "ny_join:grinch")
     await btn(kb, "Назад", "ny_open", "back")
     kb.adjust(2, 1)
     await ui.edit(c.message,
         "⚔️ <b>Выбери сторону на Новый год</b>\n\n"
-        "🎅 <b>Санта</b> — доброта: +10% к подаркам адвента, копишь подарки.\n"
-        "😈 <b>Гринч</b> — пакость: грабишь чужие подарки, ловишь больше углей.\n\n"
+        "🧝 <b>Санта</b> — доброта: +10% к подаркам адвента, копишь подарки.\n"
+        "🥀 <b>Гринч</b> — пакость: грабишь чужие подарки, ловишь больше углей.\n\n"
         "Сторону можно сменить в любой момент.", reply_markup=kb.as_markup())
     await c.answer()
 
@@ -230,7 +230,7 @@ async def cmd_heist(msg: Message):
     await db.upsert_user(thief, msg.from_user.username, msg.from_user.first_name)
     target = await _target(msg)
     if not target:
-        return await ui.reply(msg, "😈 Кого грабим? Ответь <code>!отнять</code> на сообщение "
+        return await ui.reply(msg, "🥀 Кого грабим? Ответь <code>!отнять</code> на сообщение "
                                    "игрока или укажи <code>!отнять @ник</code>.")
     m, err = await ny.start_heist(thief, target, msg.chat.id)
     if err:
@@ -238,12 +238,12 @@ async def cmd_heist(msg: Message):
     tname = await profile.display_name(thief)
     vname = await profile.display_name(target)
     await ui.send(msg.bot, msg.chat.id,
-        f"😈 <b>Налёт Гринча!</b>\n\n{tname} пытается увести <b>{ny.fmt(m['amount'])}</b> "
+        f"🥀 <b>Налёт Гринча!</b>\n\n{tname} пытается увести <b>{ny.fmt(m['amount'])}</b> "
         f"{ny.E_GIFT} у {vname}!\n\n{vname}, у тебя <b>{ny.HEIST_WINDOW_MIN} мин</b> — "
         f"ответь <code>!отбить</code>, иначе подарки уедут.")
     with contextlib.suppress(Exception):
         await ui.send(msg.bot, target,
-            f"😈 {tname} грабит твои подарки! Напиши <code>!отбить</code> в чате за "
+            f"🥀 {tname} грабит твои подарки! Напиши <code>!отбить</code> в чате за "
             f"{ny.HEIST_WINDOW_MIN} мин.")
 
 
@@ -273,9 +273,9 @@ async def _rating_text():
     top_g = await ny.leaderboard(ny.GIFT, 5)
     top_c = await ny.leaderboard(ny.COAL, 5)
     lines = ["🏆 <b>Рейтинг Нового года</b>\n",
-             f"🎅 Санта: <b>{ny.fmt(s_pow)}</b> {ny.E_GIFT}   "
-             f"vs   😈 Гринч: <b>{ny.fmt(g_pow)}</b> {ny.E_COAL}",
-             f"Ведёт: <b>{'🎅 Санта' if s_pow >= g_pow else '😈 Гринч'}</b>\n"]
+             f"🧝 Санта: <b>{ny.fmt(s_pow)}</b> {ny.E_GIFT}   "
+             f"vs   🥀 Гринч: <b>{ny.fmt(g_pow)}</b> {ny.E_COAL}",
+             f"Ведёт: <b>{'🧝 Санта' if s_pow >= g_pow else '🥀 Гринч'}</b>\n"]
     lines.append(f"{ny.E_GIFT} <b>Топ по подаркам:</b>")
     for i, r in enumerate(top_g, 1):
         lines.append(f"{i}. {await profile.display_name(r['tg_id'])} — {ny.fmt(r['amount'])}")
@@ -308,7 +308,7 @@ async def cb_sacks(c: CallbackQuery):
     await btn(kb, "Назад", "ny_open", "back")
     kb.adjust(1)
     await ui.edit(c.message,
-        "🎁 <b>Мешки Санты</b>\n\nКупи мешок за подарки и тряси — внутри подарки, "
+        "🧦 <b>Мешки Санты</b>\n\nКупи мешок за подарки и тряси — внутри подарки, "
         "валюта или уголёк. Чем дороже — тем жирнее дроп.", reply_markup=kb.as_markup())
     await c.answer()
 
@@ -320,7 +320,7 @@ async def cb_sack_open(c: CallbackQuery):
         return await c.answer(f"⚠️ {err}", show_alert=True)
     label = {"gifts": f"{ny.E_GIFT} подарков", "coals": f"{ny.E_COAL} углей",
              "mushrooms": "🍄 грибов", "coins": "🪙 коинов", "shimcoins": "💠 шимкоинов"}
-    await c.answer(f"🎁 {res['name']}: +{ny.fmt(res['amount'])} "
+    await c.answer(f"🧦 {res['name']}: +{ny.fmt(res['amount'])} "
                    f"{label.get(res['cur'], res['cur'])}!", show_alert=True)
     with contextlib.suppress(Exception):
         await cb_sacks(c)
@@ -331,8 +331,8 @@ async def cb_sack_open(c: CallbackQuery):
 async def cb_shop(c: CallbackQuery):
     shop = c.data.split(":")[1]
     cat = ny.SHOP_SANTA if shop == "santa" else ny.SHOP_GRINCH
-    title = "🛍 <b>Магазин Санты</b>\nПлатишь подарками 🎁." if shop == "santa" \
-        else "🖤 <b>Магазин Гринча</b>\nПлатишь углями ⚫."
+    title = "🛷 <b>Магазин Санты</b>\nПлатишь подарками 🧦." if shop == "santa" \
+        else "🪓 <b>Магазин Гринча</b>\nПлатишь углями 🩶."
     kb = InlineKeyboardBuilder()
     for key, item in cat.items():
         name, cur, price, *_ = item
@@ -380,13 +380,13 @@ async def ny_worker(bot):
                 with contextlib.suppress(Exception):
                     if m.get("chat_id"):
                         await ui.send(bot, m["chat_id"],
-                            f"😈 <b>Ограбление удалось!</b>\n\n{tname} увёл "
+                            f"🥀 <b>Ограбление удалось!</b>\n\n{tname} увёл "
                             f"<b>{ny.fmt(m['taken'])}</b> {ny.E_GIFT} у {vname}. "
                             f"Гринч торжествует!")
                         await _send_voice(bot, m["chat_id"], "grinch")
                 with contextlib.suppress(Exception):
                     await ui.send(bot, m["victim"],
-                        f"😈 Тебя ограбил Гринч: −{ny.fmt(m['taken'])} {ny.E_GIFT}. "
+                        f"🥀 Тебя ограбил Гринч: −{ny.fmt(m['taken'])} {ny.E_GIFT}. "
                         f"Не успел <code>!отбить</code>.")
         except Exception as e:
             log.warning("ny_worker: %s", e)
