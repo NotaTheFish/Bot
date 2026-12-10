@@ -161,7 +161,7 @@ def _advent_reward(day: int, streak: int, santa: bool) -> tuple[dict, bool]:
     out = {GIFT: base}
     if jackpot:
         out[GIFT] = base + 25
-        out["coins"] = 500_000                     # праздничный дроп валюты
+        out["coins"] = 15_000                      # праздничный дроп валюты (скромный)
     elif secrets.randbelow(100) < 12:
         out[COAL] = 1 + secrets.randbelow(3)       # иногда к подаркам падает уголёк
     return out, jackpot
@@ -277,15 +277,17 @@ async def _bump_coal_total(uid: int) -> None:
 # ---------------- мешок Санты (кейсы) ----------------
 # tier: (название, валюта_цены, цена, таблица_наград[(вес, валюта, мин, макс)])
 SACKS = {
+    # Мешки — сток: в среднем отдают МЕНЬШЕ подарков, чем стоят (азарт, не ферма).
+    # Реальная валюта (грибы/коины/шим) — редкий и скромный приз, не принтер.
     "small": ("🧦 Маленький мешок", GIFT, 20, [
-        (60, GIFT, 10, 30), (25, GIFT, 30, 60), (10, "mushrooms", 30_000, 90_000),
-        (5, COAL, 1, 4)]),
+        (55, GIFT, 5, 15), (25, GIFT, 15, 25), (12, "mushrooms", 1_500, 5_000),
+        (8, COAL, 1, 3)]),
     "big": ("🧦 Большой мешок", GIFT, 60, [
-        (55, GIFT, 40, 100), (25, GIFT, 100, 200), (12, "coins", 300_000, 900_000),
-        (8, COAL, 3, 8)]),
+        (55, GIFT, 20, 50), (25, GIFT, 50, 90), (12, "coins", 8_000, 25_000),
+        (8, COAL, 2, 6)]),
     "legendary": ("🎇 Легендарный мешок", GIFT, 150, [
-        (50, GIFT, 120, 300), (25, "mushrooms", 180_000, 540_000),
-        (20, "coins", 1_200_000, 3_000_000), (5, "shimcoins", 1, 3)]),
+        (55, GIFT, 60, 160), (25, "mushrooms", 5_000, 15_000),
+        (15, "coins", 15_000, 40_000), (5, "shimcoins", 1, 2)]),
 }
 
 
@@ -323,14 +325,14 @@ async def sack_open(uid: int, tier: str) -> tuple[dict | None, str]:
 #   тип 'cur'   -> value=(currency, amount) выдать валюту
 #   тип 'title' -> value=название титула
 SHOP_SANTA = {
-    "coins_pack": ("🪙 Мешок коинов", GIFT, 40, "cur", ("coins", 1_200_000)),
-    "mush_pack":  ("🍄 Мешок грибов", GIFT, 40, "cur", ("mushrooms", 180_000)),
+    "coins_pack": ("🪙 Мешок коинов", GIFT, 40, "cur", ("coins", 12_000)),
+    "mush_pack":  ("🍄 Мешок грибов", GIFT, 40, "cur", ("mushrooms", 3_000)),
     "shim":       ("💠 Шимкоин", GIFT, 120, "cur", ("shimcoins", 1)),
     "title":      ("🧝 Титул «Любимчик Санты»", GIFT, 200, "title", "Любимчик Санты"),
 }
 SHOP_GRINCH = {
-    "coal2mush":  ("🍄 Обмен углей на грибы", COAL, 10, "cur", ("mushrooms", 90_000)),
-    "coal2coins": ("🪙 Обмен углей на коины", COAL, 10, "cur", ("coins", 600_000)),
+    "coal2mush":  ("🍄 Обмен углей на грибы", COAL, 10, "cur", ("mushrooms", 2_000)),
+    "coal2coins": ("🪙 Обмен углей на коины", COAL, 10, "cur", ("coins", 6_000)),
     "title":      ("🥀 Титул «Приспешник Гринча»", COAL, 50, "title", "Приспешник Гринча"),
     "king":       ("👑 Титул «Король Углей»", COAL, 150, "title", "Король Углей"),
 }
