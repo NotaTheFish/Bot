@@ -860,6 +860,10 @@ CREATE TABLE IF NOT EXISTS rb_ny_gift_cd (
     tg_id    BIGINT PRIMARY KEY,
     last_day DATE NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rb_ny_give_cd (
+    tg_id    BIGINT PRIMARY KEY,
+    last_day DATE NOT NULL
+);
 
 -- Фракция игрока на сезон: 'santa' или 'grinch'.
 CREATE TABLE IF NOT EXISTS rb_ny_faction (

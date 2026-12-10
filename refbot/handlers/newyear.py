@@ -6,8 +6,9 @@
   !адвент                — открыть окошко адвент-календаря (раз в сутки)
   !подарок               — мешок Санды раз в сутки (подарки или угли)
   !санта / !гринч        — выбрать фракцию
-  !отнять (реплай/@ник)  — грабёж Гринча: увести 🧦 у жертвы
-  !отбить                — отбить налёт на себя
+  !гринч (реплай/@ник)   — грабёж Гринча: увести 🧦 у жертвы (без адресата — вступить к Гринчу)
+  !подарок (реплай/@ник) — подарить 🧦 другому (без адресата — открыть свой, лимиты раздельные)
+  !спугнуть              — отбить налёт на себя
   !подарки / !угли       — баланс валют ивента
   !рейтинг               — лидерборды и сила фракций
 
@@ -35,6 +36,8 @@ def _first(words):
 async def _send_voice(bot, chat_id: int, which: str, caption: str = "") -> None:
     """Отправить голос Санты/Гринча, если файл есть. Нет файла — молча пропустить.
     Отправляем как audio (mp3-совместимо); голосовой бабл требует ogg/opus."""
+    if not await ny.voice_enabled():
+        return
     from config import NY_VOICE_SANTA, NY_VOICE_GRINCH
     path = NY_VOICE_SANTA if which == "santa" else NY_VOICE_GRINCH
     title = "🧝 Санта" if which == "santa" else "🥀 Гринч"
@@ -157,10 +160,26 @@ async def _do_gift(bot, chat_id: int, uid: int, reply_msg=None):
         await _send_voice(bot, chat_id, "santa", "🧝 Хо-хо-хо!")
 
 
+async def _do_give(msg: Message, target: int):
+    res, err = await ny.give_gift(msg.from_user.id, target)
+    if err:
+        return await ui.reply(msg, f"🧝 {err}")
+    giver = await profile.display_name(msg.from_user.id)
+    rec = await profile.display_name(target)
+    await ui.send(msg.bot, msg.chat.id,
+        f"🧝 <b>Подарок другу!</b>\n\n{giver} подарил {rec} "
+        f"<b>{ny.fmt(res['amount'])}</b> {ny.E_GIFT} — и Санта вернул столько же "
+        f"самому {giver}. Доброта возвращается!")
+
+
 @router.message(F.chat.type.in_(_GROUP), F.text.func(_first({"!подарок", "/подарок"})))
 async def cmd_gift(msg: Message):
     await db.upsert_user(msg.from_user.id, msg.from_user.username, msg.from_user.first_name)
-    await _do_gift(msg.bot, msg.chat.id, msg.from_user.id, reply_msg=msg)
+    target = await _target(msg)           # с адресатом — дарим, без — открываем свой
+    if target:
+        await _do_give(msg, target)
+    else:
+        await _do_gift(msg.bot, msg.chat.id, msg.from_user.id, reply_msg=msg)
 
 
 @router.callback_query(F.data == "ny_gift")
@@ -178,7 +197,7 @@ async def _join(bot, chat_id: int, uid: int, side: str, reply_msg=None):
              f"копи доброту и подарки.")
     else:
         t = (f"🥀 {name} примкнул к <b>Гринчу</b>! Теперь можно грабить подарки "
-             f"(<code>!отнять</code>) и ты ловишь больше углей.")
+             f"(<code>!гринч</code> на игрока) и ты ловишь больше углей.")
     if reply_msg:
         await ui.reply(reply_msg, t)
     else:
@@ -194,7 +213,11 @@ async def cmd_santa(msg: Message):
 @router.message(F.chat.type.in_(_GROUP), F.text.func(_first({"!гринч", "/гринч"})))
 async def cmd_grinch(msg: Message):
     await db.upsert_user(msg.from_user.id, msg.from_user.username, msg.from_user.first_name)
-    await _join(msg.bot, msg.chat.id, msg.from_user.id, ny.GRINCH, reply_msg=msg)
+    target = await _target(msg)           # с адресатом — грабёж, без — вступить к Гринчу
+    if target:
+        await _do_heist(msg, target)
+    else:
+        await _join(msg.bot, msg.chat.id, msg.from_user.id, ny.GRINCH, reply_msg=msg)
 
 
 @router.callback_query(F.data == "ny_faction")
@@ -223,15 +246,8 @@ async def cb_join(c: CallbackQuery):
 
 
 # ---------------- грабёж ----------------
-@router.message(F.chat.type.in_(_GROUP),
-                F.text.func(_first({"!отнять", "!грабёж", "!грабеж", "/отнять"})))
-async def cmd_heist(msg: Message):
+async def _do_heist(msg: Message, target: int):
     thief = msg.from_user.id
-    await db.upsert_user(thief, msg.from_user.username, msg.from_user.first_name)
-    target = await _target(msg)
-    if not target:
-        return await ui.reply(msg, "🥀 Кого грабим? Ответь <code>!отнять</code> на сообщение "
-                                   "игрока или укажи <code>!отнять @ник</code>.")
     m, err = await ny.start_heist(thief, target, msg.chat.id)
     if err:
         return await ui.reply(msg, f"⚠️ {err}")
@@ -240,14 +256,14 @@ async def cmd_heist(msg: Message):
     await ui.send(msg.bot, msg.chat.id,
         f"🥀 <b>Налёт Гринча!</b>\n\n{tname} пытается увести <b>{ny.fmt(m['amount'])}</b> "
         f"{ny.E_GIFT} у {vname}!\n\n{vname}, у тебя <b>{ny.HEIST_WINDOW_MIN} мин</b> — "
-        f"ответь <code>!отбить</code>, иначе подарки уедут.")
+        f"ответь <code>!спугнуть</code>, иначе подарки уедут.")
     with contextlib.suppress(Exception):
         await ui.send(msg.bot, target,
-            f"🥀 {tname} грабит твои подарки! Напиши <code>!отбить</code> в чате за "
+            f"🥀 {tname} грабит твои подарки! Напиши <code>!спугнуть</code> в чате за "
             f"{ny.HEIST_WINDOW_MIN} мин.")
 
 
-@router.message(F.chat.type.in_(_GROUP), F.text.func(_first({"!отбить", "/отбить"})))
+@router.message(F.chat.type.in_(_GROUP), F.text.func(_first({"!спугнуть", "/спугнуть"})))
 async def cmd_defend(msg: Message):
     m, err = await ny.defend_heist(msg.from_user.id)
     if err:
@@ -303,8 +319,7 @@ async def cb_rating(c: CallbackQuery):
 async def cb_sacks(c: CallbackQuery):
     kb = InlineKeyboardBuilder()
     for key, (name, cur, price, _t) in ny.SACKS.items():
-        e = ny.E_GIFT if cur == ny.GIFT else ny.E_COAL
-        await btn(kb, f"{name} — {ny.fmt(price)} {e}", f"ny_sack:{key}")
+        await btn(kb, f"{name} — {ny.fmt(price)}", f"ny_sack:{key}")
     await btn(kb, "Назад", "ny_open", "back")
     kb.adjust(1)
     await ui.edit(c.message,
@@ -336,8 +351,7 @@ async def cb_shop(c: CallbackQuery):
     kb = InlineKeyboardBuilder()
     for key, item in cat.items():
         name, cur, price, *_ = item
-        e = ny.E_GIFT if cur == ny.GIFT else ny.E_COAL
-        await btn(kb, f"{name} — {ny.fmt(price)} {e}", f"ny_buy:{shop}:{key}")
+        await btn(kb, f"{name} — {ny.fmt(price)}", f"ny_buy:{shop}:{key}")
     await btn(kb, "Назад", "ny_open", "back")
     kb.adjust(1)
     await ui.edit(c.message, title, reply_markup=kb.as_markup())
@@ -361,6 +375,21 @@ async def cb_buy(c: CallbackQuery):
     c.data = f"ny_shop:{shop}"
     with contextlib.suppress(Exception):
         await cb_shop(c)
+
+
+# ---------------- тумблер голоса (админка) ----------------
+@router.callback_query(F.data == "ny_admin_voice")
+async def cb_ny_voice(c: CallbackQuery):
+    from handlers.admin import can_manage
+    import keyboards as kb
+    if not await can_manage(c.from_user.id):
+        return await c.answer("Только главный админ.", show_alert=True)
+    new = not await ny.voice_enabled()
+    await ny.set_voice(new)
+    await c.answer(f"Голос ивента {'включён 🔊' if new else 'выключен 🔇'}")
+    with contextlib.suppress(Exception):
+        await ui.edit(c.message, "🛠 <b>Админка</b>",
+                      reply_markup=await kb.admin_menu(True))
 
 
 # ---------------- воркер ----------------
@@ -387,7 +416,7 @@ async def ny_worker(bot):
                 with contextlib.suppress(Exception):
                     await ui.send(bot, m["victim"],
                         f"🥀 Тебя ограбил Гринч: −{ny.fmt(m['taken'])} {ny.E_GIFT}. "
-                        f"Не успел <code>!отбить</code>.")
+                        f"Не успел <code>!спугнуть</code>.")
         except Exception as e:
             log.warning("ny_worker: %s", e)
         await asyncio.sleep(30)

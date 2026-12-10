@@ -70,6 +70,17 @@ async def coals(uid: int) -> int:
     return await db.balance(uid, COAL)
 
 
+async def voice_enabled() -> bool:
+    """Голос Санты/Гринча включён? Тумблер в админке (rb_settings: ny.voice)."""
+    from services import settings
+    return (await settings.get("ny.voice", "1")) == "1"
+
+
+async def set_voice(on: bool) -> bool:
+    from services import settings
+    return await settings.set("ny.voice", "1" if on else "0")
+
+
 async def _grant(uid: int, currency: str, amount: int, reason: str, idem: str) -> None:
     if amount == 0:
         return
@@ -228,6 +239,36 @@ async def gift_open(uid: int) -> tuple[dict | None, str]:
     return res, ""
 
 
+# ---------------- !подарок кому-то (отдельный лимит от открытия своего) ----------------
+GIVE_MIN, GIVE_MAX = 10, 40      # сколько 🎁 даёт подарок другому
+
+
+async def can_give_today(uid: int) -> bool:
+    from config import UNLIMITED_SPIN_IDS
+    if uid in UNLIMITED_SPIN_IDS:
+        return True
+    d = await db.pool().fetchval("SELECT last_day FROM rb_ny_give_cd WHERE tg_id=$1", uid)
+    return (not d) or d < _today()
+
+
+async def give_gift(giver: int, recipient: int) -> tuple[dict | None, str]:
+    """Подарить 🎁 другому игроку. Даритель получает столько же (доброта Санты).
+    Лимит отдельный от открытия своего мешка: можно и открыть, и подарить за день."""
+    if giver == recipient:
+        return None, "Себе так не подаришь — для этого просто !подарок без адресата."
+    if not await can_give_today(giver):
+        return None, "Подарок другу на сегодня уже вручён. Новый — после 00:00 по МСК 🧝"
+    today = _today()
+    op = secrets.token_hex(6)
+    amt = GIVE_MIN + secrets.randbelow(GIVE_MAX - GIVE_MIN + 1)
+    await _grant(recipient, GIFT, amt, "ny_give_in", f"ny_give_in:{giver}:{recipient}:{today}:{op}")
+    await _grant(giver, GIFT, amt, "ny_give_back", f"ny_give_back:{giver}:{recipient}:{today}:{op}")
+    await db.pool().execute(
+        "INSERT INTO rb_ny_give_cd (tg_id, last_day) VALUES ($1,$2) "
+        "ON CONFLICT (tg_id) DO UPDATE SET last_day=$2", giver, today)
+    return {"amount": amt, "recipient": recipient}, ""
+
+
 async def _bump_coal_total(uid: int) -> None:
     """Обновить пик накопленных углей для достижения «Король Углей»."""
     await _bump_max(uid, "ny_coals_total", await coals(uid))
@@ -237,14 +278,14 @@ async def _bump_coal_total(uid: int) -> None:
 # tier: (название, валюта_цены, цена, таблица_наград[(вес, валюта, мин, макс)])
 SACKS = {
     "small": ("🧦 Маленький мешок", GIFT, 20, [
-        (60, GIFT, 10, 30), (25, GIFT, 30, 60), (10, "mushrooms", 50_000, 150_000),
+        (60, GIFT, 10, 30), (25, GIFT, 30, 60), (10, "mushrooms", 30_000, 90_000),
         (5, COAL, 1, 4)]),
     "big": ("🧦 Большой мешок", GIFT, 60, [
-        (55, GIFT, 40, 100), (25, GIFT, 100, 200), (12, "coins", 500_000, 1_500_000),
+        (55, GIFT, 40, 100), (25, GIFT, 100, 200), (12, "coins", 300_000, 900_000),
         (8, COAL, 3, 8)]),
     "legendary": ("🎇 Легендарный мешок", GIFT, 150, [
-        (50, GIFT, 120, 300), (25, "mushrooms", 300_000, 900_000),
-        (20, "coins", 2_000_000, 5_000_000), (5, "shimcoins", 1, 3)]),
+        (50, GIFT, 120, 300), (25, "mushrooms", 180_000, 540_000),
+        (20, "coins", 1_200_000, 3_000_000), (5, "shimcoins", 1, 3)]),
 }
 
 
@@ -282,14 +323,14 @@ async def sack_open(uid: int, tier: str) -> tuple[dict | None, str]:
 #   тип 'cur'   -> value=(currency, amount) выдать валюту
 #   тип 'title' -> value=название титула
 SHOP_SANTA = {
-    "coins_pack": ("🪙 Мешок коинов", GIFT, 40, "cur", ("coins", 2_000_000)),
-    "mush_pack":  ("🍄 Мешок грибов", GIFT, 40, "cur", ("mushrooms", 300_000)),
+    "coins_pack": ("🪙 Мешок коинов", GIFT, 40, "cur", ("coins", 1_200_000)),
+    "mush_pack":  ("🍄 Мешок грибов", GIFT, 40, "cur", ("mushrooms", 180_000)),
     "shim":       ("💠 Шимкоин", GIFT, 120, "cur", ("shimcoins", 1)),
     "title":      ("🧝 Титул «Любимчик Санты»", GIFT, 200, "title", "Любимчик Санты"),
 }
 SHOP_GRINCH = {
-    "coal2mush":  ("🍄 Обмен углей на грибы", COAL, 10, "cur", ("mushrooms", 150_000)),
-    "coal2coins": ("🪙 Обмен углей на коины", COAL, 10, "cur", ("coins", 1_000_000)),
+    "coal2mush":  ("🍄 Обмен углей на грибы", COAL, 10, "cur", ("mushrooms", 90_000)),
+    "coal2coins": ("🪙 Обмен углей на коины", COAL, 10, "cur", ("coins", 600_000)),
     "title":      ("🥀 Титул «Приспешник Гринча»", COAL, 50, "title", "Приспешник Гринча"),
     "king":       ("👑 Титул «Король Углей»", COAL, 150, "title", "Король Углей"),
 }
@@ -428,6 +469,7 @@ CREATE TABLE IF NOT EXISTS rb_ny_advent (
     tg_id BIGINT PRIMARY KEY, last_day DATE NOT NULL,
     streak INT NOT NULL DEFAULT 0, total_opened INT NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS rb_ny_gift_cd (tg_id BIGINT PRIMARY KEY, last_day DATE NOT NULL);
+CREATE TABLE IF NOT EXISTS rb_ny_give_cd (tg_id BIGINT PRIMARY KEY, last_day DATE NOT NULL);
 CREATE TABLE IF NOT EXISTS rb_ny_faction (
     tg_id BIGINT PRIMARY KEY, side TEXT NOT NULL,
     joined_at TIMESTAMPTZ NOT NULL DEFAULT now());

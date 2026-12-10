@@ -265,6 +265,12 @@ async def admin_menu(manage: bool = True) -> InlineKeyboardMarkup:
         await btn(kb, "🎨 Кастомизация", "a_skin")
         await btn(kb, "📢 Разослать меню", "a_kbcast")
         n_main += 8
+        import config as _cfg
+        if _cfg.NY_EVENT_ENABLED:
+            from services import settings as _st
+            _von = (await _st.get("ny.voice", "1")) == "1"
+            await btn(kb, f"{'🔊' if _von else '🔇'} Голос ивента", "ny_admin_voice")
+            n_main += 1
     await btn(kb, "Назад", "menu", "back")
     # все кнопки по 2 в ряд; «Назад» всегда одна в своём ряду.
     rows = [2] * (n_main // 2)
