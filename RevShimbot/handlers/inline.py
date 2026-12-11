@@ -52,6 +52,14 @@ def _strip_premium(text: str) -> str:
     return out
 
 
+# Кэш file_id сгенерированных превью-приглашений: (seller_id, template_id) -> file_id.
+# Инлайн обязан отвечать за ~секунды, а генерация карточки через Playwright столько и
+# занимает. Поэтому генерим превью максимум ОДИН раз на связку продавец+шаблон, дальше
+# берём готовый file_id мгновенно. Ключ включает шаблон — сменил шаблон, превью
+# перегенерится само. Кэш живёт до рестарта (после рестарта — одна генерация на продавца).
+_INVITE_PREVIEW_CACHE: dict = {}
+
+
 async def _safe_answer(query: InlineQuery, **kwargs):
     """Отвечает на инлайн-запрос, гася ошибку устаревшего запроса."""
     try:
@@ -204,59 +212,50 @@ async def inline_review(query: InlineQuery, db: Database, bot, config):
         ref_link = f"https://t.me/{config.BOT_USERNAME}?start=seller_{seller['pub_id']}"
 
         if config.CACHE_CHAT_ID:
-            # Своё фото приглашения (хранится как file_id) — используем без генерации
+            # Своё фото приглашения (file_id) — используем НАПРЯМУЮ, без проверок.
+            # Раньше тут на каждый инлайн шла тест-отправка фото в лог-чат для проверки
+            # валидности — 2 сетевых вызова, и именно из-за них инлайн не укладывался
+            # в таймаут ("query is too old"). Токен бота стабилен, своё фото валидно.
             custom_photo = seller.get("invite_photo")
-            file_id = None
-            if custom_photo:
-                # Проверяем валидность: чужой (от старого бота) file_id даёт PHOTO_INVALID.
-                # Тихо шлём в лог-чат и удаляем — если прошло, фото живое.
-                try:
-                    _t = await bot.send_photo(config.CACHE_CHAT_ID, custom_photo)
-                    try:
-                        await bot.delete_message(config.CACHE_CHAT_ID, _t.message_id)
-                    except Exception:
-                        pass
-                    file_id = custom_photo
-                except Exception:
-                    # Мёртвое фото — сбрасываем в БД и уходим в генерацию превью
-                    try:
-                        await db.update_seller(seller["id"], invite_photo=None)
-                    except Exception:
-                        pass
-                    custom_photo = None
-            if not custom_photo and not file_id:
-                # Генерируем карточку-превью: шаблон приглашения → инлайн → основной
+            file_id = custom_photo or None
+            if not file_id:
+                # Превью-карточку генерим максимум ОДИН раз на связку продавец+шаблон
+                # и держим file_id в кэше — иначе Playwright крутится на каждый ввод.
                 preview_tpl = (seller.get("invite_template_id")
                                or seller.get("inline_template_id")
                                or seller["template_id"])
-                preview_data = {
-                    "shop_name": seller["shop_name"],
-                    "seller_tag": f"@{seller['username']}" if seller.get("username") else f"ID:{seller['pub_id']}",
-                    "buyer_name": "Трейдер",
-                    "buyer_initials": "ТР",
-                    "review_text": "Здесь появится твой отзыв о продавце ✍️",
-                    "item_bought": seller["item_value"] if seller["item_mode"] == "fixed" else "",
-                    "stars": seller["stars_value"] if seller["stars_mode"] == "fixed" else 5,
-                    "stars_mode": seller["stars_mode"],
-                    "template_id": preview_tpl,
-                    "avatar_bytes": None,
-                    "bot_username": config.BOT_USERNAME,
-                    "db": db,
-                }
-                try:
-                    img = await generate_card(preview_data)
-                    sent = await bot.send_photo(
-                        chat_id=config.CACHE_CHAT_ID,
-                        photo=BufferedInputFile(img, filename="invite.png"),
-                    )
-                    file_id = sent.photo[-1].file_id
+                cache_key = (seller["id"], preview_tpl)
+                file_id = _INVITE_PREVIEW_CACHE.get(cache_key)
+                if not file_id:
+                    preview_data = {
+                        "shop_name": seller["shop_name"],
+                        "seller_tag": f"@{seller['username']}" if seller.get("username") else f"ID:{seller['pub_id']}",
+                        "buyer_name": "Трейдер",
+                        "buyer_initials": "ТР",
+                        "review_text": "Здесь появится твой отзыв о продавце ✍️",
+                        "item_bought": seller["item_value"] if seller["item_mode"] == "fixed" else "",
+                        "stars": seller["stars_value"] if seller["stars_mode"] == "fixed" else 5,
+                        "stars_mode": seller["stars_mode"],
+                        "template_id": preview_tpl,
+                        "avatar_bytes": None,
+                        "bot_username": config.BOT_USERNAME,
+                        "db": db,
+                    }
                     try:
-                        await bot.delete_message(config.CACHE_CHAT_ID, sent.message_id)
-                    except Exception:
-                        pass
-                except Exception as e:
-                    logger.error(f"Invite card failed: {e}")
-                    file_id = None
+                        img = await generate_card(preview_data)
+                        sent = await bot.send_photo(
+                            chat_id=config.CACHE_CHAT_ID,
+                            photo=BufferedInputFile(img, filename="invite.png"),
+                        )
+                        file_id = sent.photo[-1].file_id
+                        _INVITE_PREVIEW_CACHE[cache_key] = file_id
+                        try:
+                            await bot.delete_message(config.CACHE_CHAT_ID, sent.message_id)
+                        except Exception:
+                            pass
+                    except Exception as e:
+                        logger.error(f"Invite card failed: {e}")
+                        file_id = None
 
             if file_id:
                 from handlers.invite import build_invite_caption, build_invite_kb
@@ -272,12 +271,6 @@ async def inline_review(query: InlineQuery, db: Database, bot, config):
                 # и так как тексты заведомо разные (в первом нет этих эмодзи вовсе),
                 # Telegram применит правку, а не ответит "message is not modified".
                 flat_caption = _strip_premium(caption)
-                logger.info(
-                    "[INVITE-PREM] result: seller_id=%s has_premium_in_full=%s "
-                    "full_len=%d flat_len=%d flat=%r",
-                    seller.get("id"), ("<tg-emoji" in caption),
-                    len(caption), len(flat_caption), flat_caption[:300],
-                )
                 await _safe_answer(query,
                     results=[
                         InlineQueryResultCachedPhoto(
@@ -476,28 +469,18 @@ async def on_chosen_inline_result(chosen, bot, db: Database, config):
     # во всех остальных случаях Telegram вернёт "message is not modified" и останется
     # обычный вариант эмодзи (это ожидаемо, клиент видит корректный fallback).
     if result_id.startswith("invite:"):
-        logger.info("[INVITE-PREM] chosen: result_id=%r inline_message_id=%r from=%s",
-                    result_id, chosen.inline_message_id,
-                    getattr(chosen.from_user, "id", None))
         if not chosen.inline_message_id:
-            logger.info("[INVITE-PREM] chosen: НЕТ inline_message_id — правка невозможна "
-                        "(в результате не было reply_markup?)")
             return
         try:
             seller_id = int(result_id.split(":")[1])
         except (IndexError, ValueError):
-            logger.info("[INVITE-PREM] chosen: не разобрал seller_id из %r", result_id)
             return
         seller = await db.get_seller(seller_id)
         if not seller:
-            logger.info("[INVITE-PREM] chosen: продавец %s не найден", seller_id)
             return
         from handlers.invite import build_invite_caption, build_invite_kb
         caption = build_invite_caption(seller, config.BOT_USERNAME)
-        logger.info("[INVITE-PREM] chosen: edit caption has_premium=%s len=%d caption=%r",
-                    ("<tg-emoji" in caption), len(caption), caption[:400])
         if "<tg-emoji" not in caption:
-            logger.info("[INVITE-PREM] chosen: премиума в подписи нет — править нечего")
             return  # премиума нет — править нечего
         try:
             res = await bot.edit_message_caption(
@@ -506,39 +489,10 @@ async def on_chosen_inline_result(chosen, bot, db: Database, config):
                 parse_mode="HTML",
                 reply_markup=build_invite_kb(seller, config.BOT_USERNAME),
             )
-            # res может быть True или отредактированным сообщением
-            ents = None
-            try:
-                ents = getattr(res, "caption_entities", None)
-            except Exception:
-                pass
-            logger.info("[INVITE-PREM] chosen: ПРАВКА ПРИМЕНЕНА, res_type=%s entities=%s",
-                        type(res).__name__, ents)
         except Exception as e:
-            logger.info("[INVITE-PREM] chosen: ПРАВКА НЕ ПРИМЕНЕНА: %s: %s",
-                        type(e).__name__, e)
-
-        # ── ДИАГНОСТИКА СПОСОБНОСТИ БОТА СТАВИТЬ CUSTOM_EMOJI ──
-        # editMessageCaption для инлайна возвращает True, поэтому entity оттуда
-        # не видно. Шлём ту же подпись в лог-чат (там бот — участник) и смотрим,
-        # какие entity реально вернул Telegram. Если custom_emoji среди них нет —
-        # значит аккаунт бота не умеет слать премиум-эмодзи (нужен Premium/Business
-        # у бота или эмодзи из разрешённого набора), и правка здесь бессильна.
-        if config.CACHE_CHAT_ID:
-            try:
-                probe = await bot.send_message(
-                    config.CACHE_CHAT_ID, caption, parse_mode="HTML")
-                types = [getattr(e, "type", None) for e in (probe.entities or [])]
-                has_custom = any(t == "custom_emoji" for t in types)
-                logger.info("[INVITE-PREM] probe лог-чат: has_custom_emoji=%s entity_types=%s",
-                            has_custom, types)
-                try:
-                    await bot.delete_message(config.CACHE_CHAT_ID, probe.message_id)
-                except Exception:
-                    pass
-            except Exception as e:
-                logger.info("[INVITE-PREM] probe лог-чат не прошёл: %s: %s",
-                            type(e).__name__, e)
+            msg = str(e).lower()
+            if "not modified" not in msg:
+                logger.info("Премиум-правка приглашения не удалась: %s", e)
         return
 
     if not result_id.startswith("notify:"):
