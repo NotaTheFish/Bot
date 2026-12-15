@@ -875,8 +875,10 @@ CREATE TABLE IF NOT EXISTS rb_ny_faction (
 -- Грабёж Гринча: ворует 🎁 у жертвы. Кулдаун вора — раз в сутки.
 CREATE TABLE IF NOT EXISTS rb_ny_heist_cd (
     tg_id    BIGINT PRIMARY KEY,
-    last_day DATE NOT NULL
+    last_day DATE NOT NULL,
+    cnt      INTEGER NOT NULL DEFAULT 0
 );
+ALTER TABLE rb_ny_heist_cd ADD COLUMN IF NOT EXISTS cnt INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS rb_ny_heist (
     id         BIGSERIAL PRIMARY KEY,
     thief      BIGINT NOT NULL,

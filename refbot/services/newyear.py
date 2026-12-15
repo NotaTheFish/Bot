@@ -41,6 +41,7 @@ HEIST_WINDOW_MIN = 3        # окно на защиту от грабежа
 HEIST_PCT = 20             # сколько % подарков жертвы уводит грабёж
 HEIST_CAP = 50             # но не больше стольких 🧦 за раз
 HEIST_MIN_VICTIM = 5       # у кого меньше — не трогаем
+HEIST_PER_DAY = 5          # грабить можно несколько раз в день
 
 
 def _now_msk() -> datetime:
@@ -125,6 +126,23 @@ async def join_side(uid: int, side: str) -> None:
     await db.pool().execute(
         "INSERT INTO rb_ny_faction (tg_id, side) VALUES ($1,$2) "
         "ON CONFLICT (tg_id) DO UPDATE SET side=$2", uid, side)
+
+
+import os as _os
+# Начало войны / дедлайн фракций: кто вступил ДО этого момента — в новогоднем розыгрыше.
+# Кто не выбрал фракцию к этому времени — играть может, но в розыгрыше не участвует.
+WAR_START = datetime.fromisoformat(
+    _os.getenv("NY_WAR_START", "2026-12-20")).replace(tzinfo=MSK)
+
+
+def war_started() -> bool:
+    return _now_msk() >= WAR_START
+
+
+async def is_eligible(uid: int) -> bool:
+    """Участвует ли игрок в новогоднем розыгрыше (выбрал фракцию до начала войны)."""
+    j = await db.pool().fetchval("SELECT joined_at FROM rb_ny_faction WHERE tg_id=$1", uid)
+    return bool(j) and j < WAR_START
 
 
 async def faction_counts() -> tuple[int, int]:
@@ -256,6 +274,10 @@ async def give_gift(giver: int, recipient: int) -> tuple[dict | None, str]:
     Лимит отдельный от открытия своего мешка: можно и открыть, и подарить за день."""
     if giver == recipient:
         return None, "Себе так не подаришь — для этого просто !подарок без адресата."
+    if (await get_side(giver)) != SANTA:
+        return None, "Дарить подарки может только фракция Санты. Вступи: <code>!санта</code>"
+    if not await get_side(recipient):
+        return None, "Этому игроку подарить нельзя — он ещё не выбрал фракцию."
     if not await can_give_today(giver):
         return None, "Подарок другу на сегодня уже вручён. Новый — после 00:00 по МСК 🧝"
     today = _today()
@@ -368,8 +390,11 @@ async def can_heist_today(uid: int) -> bool:
     from config import UNLIMITED_SPIN_IDS
     if uid in UNLIMITED_SPIN_IDS:
         return True
-    d = await db.pool().fetchval("SELECT last_day FROM rb_ny_heist_cd WHERE tg_id=$1", uid)
-    return (not d) or d < _today()
+    row = await db.pool().fetchrow(
+        "SELECT last_day, cnt FROM rb_ny_heist_cd WHERE tg_id=$1", uid)
+    if not row or row["last_day"] < _today():
+        return True
+    return (row["cnt"] or 0) < HEIST_PER_DAY
 
 
 async def active_heist_on(uid: int) -> dict | None:
@@ -386,8 +411,10 @@ async def start_heist(thief: int, victim: int, chat_id: int) -> tuple[dict | Non
         return None, "Аккаунт заблокирован."
     if (await get_side(thief)) != GRINCH:
         return None, "Грабить может только фракция Гринча. Вступи: <code>!гринч</code>"
+    if not await get_side(victim):
+        return None, "Эту цель грабить нельзя — она ещё не выбрала фракцию."
     if not await can_heist_today(thief):
-        return None, "Ты уже грабил сегодня. Следующий налёт — после 00:00 по МСК."
+        return None, f"На сегодня налёты кончились ({HEIST_PER_DAY}/день). Ещё — после 00:00 по МСК."
     if await active_heist_on(victim):
         return None, "На эту жертву уже идёт налёт — подожди."
     vg = await gifts(victim)
@@ -398,8 +425,11 @@ async def start_heist(thief: int, victim: int, chat_id: int) -> tuple[dict | Non
     async with db.pool().acquire() as conn:
         async with conn.transaction():
             await conn.execute(
-                "INSERT INTO rb_ny_heist_cd (tg_id, last_day) VALUES ($1,$2) "
-                "ON CONFLICT (tg_id) DO UPDATE SET last_day=$2", thief, _today())
+                "INSERT INTO rb_ny_heist_cd (tg_id, last_day, cnt) VALUES ($1,$2,1) "
+                "ON CONFLICT (tg_id) DO UPDATE SET "
+                "cnt = CASE WHEN rb_ny_heist_cd.last_day < $2 THEN 1 "
+                "           ELSE rb_ny_heist_cd.cnt + 1 END, "
+                "last_day = $2", thief, _today())
             hid = await conn.fetchval(
                 "INSERT INTO rb_ny_heist (thief, victim, amount, chat_id, deadline) "
                 "VALUES ($1,$2,$3,$4,$5) RETURNING id", thief, victim, amount, chat_id, dl)
@@ -475,7 +505,8 @@ CREATE TABLE IF NOT EXISTS rb_ny_give_cd (tg_id BIGINT PRIMARY KEY, last_day DAT
 CREATE TABLE IF NOT EXISTS rb_ny_faction (
     tg_id BIGINT PRIMARY KEY, side TEXT NOT NULL,
     joined_at TIMESTAMPTZ NOT NULL DEFAULT now());
-CREATE TABLE IF NOT EXISTS rb_ny_heist_cd (tg_id BIGINT PRIMARY KEY, last_day DATE NOT NULL);
+CREATE TABLE IF NOT EXISTS rb_ny_heist_cd (tg_id BIGINT PRIMARY KEY, last_day DATE NOT NULL, cnt INTEGER NOT NULL DEFAULT 0);
+ALTER TABLE rb_ny_heist_cd ADD COLUMN IF NOT EXISTS cnt INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS rb_ny_heist (
     id BIGSERIAL PRIMARY KEY, thief BIGINT NOT NULL, victim BIGINT NOT NULL,
     amount BIGINT NOT NULL, chat_id BIGINT, status TEXT NOT NULL DEFAULT 'active',

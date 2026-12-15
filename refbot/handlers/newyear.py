@@ -69,10 +69,21 @@ async def _hub(uid: int):
     g, c = await ny.gifts(uid), await ny.coals(uid)
     side = await ny.get_side(uid)
     side_txt = {"santa": "🧝 Санта", "grinch": "🥀 Гринч"}.get(side, "— не выбрана —")
+    elig = await ny.is_eligible(uid)
+    dl = ny.WAR_START.strftime("%d.%m")
+    if ny.war_started():
+        war_line = ("⚔️ <b>Война идёт!</b> "
+                    + ("Ты в розыгрыше 🎁" if elig
+                       else "Во фракцию не успел — в новогоднем розыгрыше не участвуешь."))
+    else:
+        war_line = (f"⚔️ Война с <b>{dl}</b> — выбери фракцию до этого, иначе мимо "
+                    "новогоднего розыгрыша. "
+                    + ("Ты в игре ✅" if elig else "Фракция ещё не выбрана."))
     text = (f"⛄ <b>Новый год: Санта против Гринча</b>\n\n"
             f"{ny.E_GIFT} Подарки: <b>{ny.fmt(g)}</b>\n"
             f"{ny.E_COAL} Угли: <b>{ny.fmt(c)}</b>\n"
-            f"Фракция: <b>{side_txt}</b>\n\n"
+            f"Фракция: <b>{side_txt}</b>\n"
+            f"{war_line}\n\n"
             f"Открывай адвент каждый день, тряси мешок Санты, вступай в сторону "
             f"и качай лидерборд. Гринчи грабят подарки, добряки копят доброту!")
     kb = InlineKeyboardBuilder()
