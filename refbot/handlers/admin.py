@@ -383,7 +383,7 @@ async def find_input(msg: Message, state: FSMContext):
             return f"{sign}{shk_fmt(abs(delta))}"
         return f"{delta:+}"
     hist = "\n".join(f"  {r['created_at']:%d.%m %H:%M} {r['reason']} "
-                     f"{_delta_fmt(r['delta'], r['currency'])} {sx['e_' + r['currency']]}" for r in led) or "  пусто"
+                     f"{_delta_fmt(r['delta'], r['currency'])} {sx.get('e_' + r['currency'], r['currency'])}" for r in led) or "  пусто"
     await ui.answer(msg, 
         f"{sx['e_profile']} <b>{row['first_name']}</b> @{row['username'] or '—'}\n"
         f"<code>{row['tg_id']}</code>{' 🚫 БАН' if row['banned'] else ''}\n\n"

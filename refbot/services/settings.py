@@ -213,6 +213,11 @@ async def ctx() -> dict[str, str]:
         d[f"e_{slot}"] = s.get(f"emoji.{slot}", dflt)
     for slot, (_, dflt) in LABEL_SLOTS.items():
         d[f"l_{slot}"] = s.get(f"label.{slot}", dflt)
+    # Валюты, которых нет среди слотов эмодзи (ивентовые и служебные) —
+    # чтобы sx['e_<currency>'] в карточках не падал KeyError на их операциях.
+    for cur, emo in (("gifts", "🧦"), ("coals", "🩶"),
+                     ("revive", "❤️"), ("max", "⭐"), ("partials", "🧩")):
+        d.setdefault(f"e_{cur}", emo)
     return d
 
 
