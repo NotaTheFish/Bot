@@ -3,7 +3,7 @@ import contextlib
 from datetime import datetime, timezone
 
 from aiogram import F, Router
-from aiogram.filters import Command, CommandObject
+from aiogram.filters import Command, CommandObject, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
@@ -396,6 +396,18 @@ async def find_input(msg: Message, state: FSMContext):
         f"📅 В боте с {row['created_at']:%d.%m.%Y}\n\n"
         f"📜 <b>Последние операции</b>\n{hist}",
         reply_markup=await kb.find_card(row["tg_id"], row["banned"], await can_manage(msg.from_user.id)))
+
+
+async def _is_admin_text(msg: Message) -> bool:
+    return bool(msg.text) and await can_view(msg.from_user.id)
+
+
+# Поиск игрока без входа в режим: админ может вбить @ник или id в ЛС в любой момент.
+# admin.router подключён раньше promo.router, поэтому перехватит голый @ник / число.
+@router.message(StateFilter(None), F.chat.type == "private",
+                F.text.regexp(r"^(@[A-Za-z0-9_]{3,32}|\d{5,})$"), _is_admin_text)
+async def quick_find(msg: Message, state: FSMContext):
+    await find_input(msg, state)
 
 
 @router.callback_query(F.data == "a_pending")
