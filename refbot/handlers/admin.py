@@ -349,8 +349,22 @@ async def cb_find(c: CallbackQuery, state: FSMContext):
 async def find_input(msg: Message, state: FSMContext):
     await state.clear()
     q = (msg.text or "").strip().lstrip("@")
-    row = await db.pool().fetchrow(
-        "SELECT * FROM rb_users WHERE (username ILIKE $1) OR (tg_id::text = $1)", q)
+    # tg_id: по числу напрямую, иначе резолвим @username (rb_usernames, затем rb_users)
+    tgid = int(q) if q.isdigit() else (
+        await db.resolve_username(q)
+        or await db.pool().fetchval("SELECT tg_id FROM rb_users WHERE username ILIKE $1", q))
+    row = await db.pool().fetchrow("SELECT * FROM rb_users WHERE tg_id=$1", tgid) if tgid else None
+    # строки в rb_users может не быть (баланс/заявка есть, а юзера нет) — поднимаем по следу
+    if not row and tgid:
+        footprint = await db.pool().fetchval(
+            "SELECT 1 FROM rb_balances WHERE tg_id=$1 "
+            "UNION SELECT 1 FROM rb_withdrawals WHERE tg_id=$1 "
+            "UNION SELECT 1 FROM rb_ledger WHERE tg_id=$1 LIMIT 1", tgid)
+        if footprint:
+            uname = await db.pool().fetchval(
+                "SELECT username FROM rb_usernames WHERE tg_id=$1 ORDER BY last_seen DESC LIMIT 1", tgid)
+            await db.upsert_user(tgid, uname, "—")
+            row = await db.pool().fetchrow("SELECT * FROM rb_users WHERE tg_id=$1", tgid)
     if not row:
         return await ui.answer(msg, "Не найден.", reply_markup=await kb.admin_menu(await can_manage(msg.from_user.id)))
     b = await db.balances(row["tg_id"])
