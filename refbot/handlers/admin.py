@@ -7,11 +7,14 @@ from aiogram.filters import Command, CommandObject, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import db
 import keyboards as kb
 from config import PAYOUT_ADMINS, ROULETTE_DAILY_BUDGET, SUPER_ADMINS
 from services import settings, withdrawals, ui
+from services.ui import btn
+from services.ledger_ru import ru_reason
 from services.notify import drop_admin_card
 
 router = Router()
@@ -345,46 +348,37 @@ async def cb_find(c: CallbackQuery, state: FSMContext):
     await c.answer()
 
 
-@router.message(Find.query)
-async def find_input(msg: Message, state: FSMContext):
-    await state.clear()
-    q = (msg.text or "").strip().lstrip("@")
-    # tg_id: по числу напрямую, иначе резолвим @username (rb_usernames, затем rb_users)
-    tgid = int(q) if q.isdigit() else (
-        await db.resolve_username(q)
-        or await db.pool().fetchval("SELECT tg_id FROM rb_users WHERE username ILIKE $1", q))
-    row = await db.pool().fetchrow("SELECT * FROM rb_users WHERE tg_id=$1", tgid) if tgid else None
-    # строки в rb_users может не быть (баланс/заявка есть, а юзера нет) — поднимаем по следу
-    if not row and tgid:
-        footprint = await db.pool().fetchval(
-            "SELECT 1 FROM rb_balances WHERE tg_id=$1 "
-            "UNION SELECT 1 FROM rb_withdrawals WHERE tg_id=$1 "
-            "UNION SELECT 1 FROM rb_ledger WHERE tg_id=$1 LIMIT 1", tgid)
-        if footprint:
-            uname = await db.pool().fetchval(
-                "SELECT username FROM rb_usernames WHERE tg_id=$1 ORDER BY last_seen DESC LIMIT 1", tgid)
-            await db.upsert_user(tgid, uname, "—")
-            row = await db.pool().fetchrow("SELECT * FROM rb_users WHERE tg_id=$1", tgid)
+_LOG_PER = 12   # операций на страницу логов
+
+
+def _delta_fmt(delta, cur):
+    if cur == "shimcoins":
+        return f"{'+' if delta >= 0 else '−'}{shk_fmt(abs(delta))}"
+    return f"{delta:+}"
+
+
+def _ledger_lines(led, sx) -> str:
+    return "\n".join(
+        f"  {r['created_at']:%d.%m %H:%M} {ru_reason(r['reason'])} "
+        f"{_delta_fmt(r['delta'], r['currency'])} {sx.get('e_' + r['currency'], r['currency'])}"
+        for r in led) or "  пусто"
+
+
+async def _card_payload(tgid: int, manage: bool):
+    """(текст, клавиатура) карточки игрока или None, если строки нет."""
+    row = await db.pool().fetchrow("SELECT * FROM rb_users WHERE tg_id=$1", tgid)
     if not row:
-        return await ui.answer(msg, "Не найден.", reply_markup=await kb.admin_menu(await can_manage(msg.from_user.id)))
-    b = await db.balances(row["tg_id"])
+        return None
+    b = await db.balances(tgid)
     st = await db.pool().fetchrow(
         "SELECT count(*) FILTER (WHERE status='paid') paid, "
         "count(*) FILTER (WHERE status='hold') hold, "
-        "count(*) FILTER (WHERE status='void') lost FROM rb_referrals WHERE inviter_id=$1",
-        row["tg_id"])
+        "count(*) FILTER (WHERE status='void') lost FROM rb_referrals WHERE inviter_id=$1", tgid)
     led = await db.pool().fetch(
         "SELECT reason, delta, currency, created_at FROM rb_ledger WHERE tg_id=$1 "
-        "ORDER BY id DESC LIMIT 10", row["tg_id"])
+        "ORDER BY id DESC LIMIT 10", tgid)
     sx = await settings.ctx()
-    def _delta_fmt(delta, cur):
-        if cur == "shimcoins":
-            sign = "+" if delta >= 0 else "−"
-            return f"{sign}{shk_fmt(abs(delta))}"
-        return f"{delta:+}"
-    hist = "\n".join(f"  {r['created_at']:%d.%m %H:%M} {r['reason']} "
-                     f"{_delta_fmt(r['delta'], r['currency'])} {sx.get('e_' + r['currency'], r['currency'])}" for r in led) or "  пусто"
-    await ui.answer(msg, 
+    text = (
         f"{sx['e_profile']} <b>{row['first_name']}</b> @{row['username'] or '—'}\n"
         f"<code>{row['tg_id']}</code>{' 🚫 БАН' if row['banned'] else ''}\n\n"
         f"{sx['e_balance']} {sx['e_mushrooms']} {fmt(b['mushrooms'])} | "
@@ -394,8 +388,69 @@ async def find_input(msg: Message, state: FSMContext):
         f"{sx['e_refs']} {sx['e_paid']} {st['paid']} | {sx['e_hold']} {st['hold']} | "
         f"{sx['e_lost']} {st['lost']}\n"
         f"📅 В боте с {row['created_at']:%d.%m.%Y}\n\n"
-        f"📜 <b>Последние операции</b>\n{hist}",
-        reply_markup=await kb.find_card(row["tg_id"], row["banned"], await can_manage(msg.from_user.id)))
+        f"📜 <b>Последние операции</b>\n{_ledger_lines(led, sx)}")
+    return text, await kb.find_card(row["tg_id"], row["banned"], manage)
+
+
+@router.message(Find.query)
+async def find_input(msg: Message, state: FSMContext):
+    await state.clear()
+    q = (msg.text or "").strip().lstrip("@")
+    # tg_id: по числу напрямую, иначе резолвим @username (rb_usernames, затем rb_users)
+    tgid = int(q) if q.isdigit() else (
+        await db.resolve_username(q)
+        or await db.pool().fetchval("SELECT tg_id FROM rb_users WHERE username ILIKE $1", q))
+    # строки в rb_users может не быть (баланс/заявка есть, а юзера нет) — поднимаем по следу
+    if tgid and not await db.pool().fetchval("SELECT 1 FROM rb_users WHERE tg_id=$1", tgid):
+        footprint = await db.pool().fetchval(
+            "SELECT 1 FROM rb_balances WHERE tg_id=$1 "
+            "UNION SELECT 1 FROM rb_withdrawals WHERE tg_id=$1 "
+            "UNION SELECT 1 FROM rb_ledger WHERE tg_id=$1 LIMIT 1", tgid)
+        if footprint:
+            uname = await db.pool().fetchval(
+                "SELECT username FROM rb_usernames WHERE tg_id=$1 ORDER BY last_seen DESC LIMIT 1", tgid)
+            await db.upsert_user(tgid, uname, "—")
+    payload = await _card_payload(tgid, await can_manage(msg.from_user.id)) if tgid else None
+    if not payload:
+        return await ui.answer(msg, "Не найден.", reply_markup=await kb.admin_menu(await can_manage(msg.from_user.id)))
+    await ui.answer(msg, payload[0], reply_markup=payload[1])
+
+
+@router.callback_query(F.data.startswith("a_card:"))
+async def cb_card(c: CallbackQuery):
+    if not await can_view(c.from_user.id):
+        return await c.answer("Нет доступа.", show_alert=True)
+    payload = await _card_payload(int(c.data.split(":")[1]), await can_manage(c.from_user.id))
+    if not payload:
+        return await c.answer("Не найден.", show_alert=True)
+    await ui.edit(c.message, payload[0], reply_markup=payload[1])
+    await c.answer()
+
+
+@router.callback_query(F.data.startswith("a_log:"))
+async def cb_log(c: CallbackQuery):
+    if not await can_view(c.from_user.id):
+        return await c.answer("Нет доступа.", show_alert=True)
+    _, tgid_s, page_s = c.data.split(":")
+    tgid, page = int(tgid_s), int(page_s)
+    total = await db.pool().fetchval("SELECT count(*) FROM rb_ledger WHERE tg_id=$1", tgid) or 0
+    pages = max(1, (total + _LOG_PER - 1) // _LOG_PER)
+    page = max(0, min(page, pages - 1))
+    led = await db.pool().fetch(
+        "SELECT reason, delta, currency, created_at FROM rb_ledger WHERE tg_id=$1 "
+        "ORDER BY id DESC LIMIT $2 OFFSET $3", tgid, _LOG_PER, page * _LOG_PER)
+    sx = await settings.ctx()
+    text = (f"📜 <b>Логи</b> <code>{tgid}</code> — стр. {page + 1}/{pages} "
+            f"(всего {total})\n\n{_ledger_lines(led, sx)}")
+    nav = InlineKeyboardBuilder()
+    if page > 0:
+        await btn(nav, "◀", f"a_log:{tgid}:{page - 1}")
+    if page < pages - 1:
+        await btn(nav, "▶", f"a_log:{tgid}:{page + 1}")
+    await btn(nav, "Карточка", f"a_card:{tgid}", "back")
+    nav.adjust(2, 1)
+    await ui.edit(c.message, text, reply_markup=nav.as_markup())
+    await c.answer()
 
 
 async def _is_admin_text(msg: Message) -> bool:

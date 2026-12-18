@@ -102,8 +102,9 @@ async def find_card(tg_id: int, banned: bool, manage: bool = True) -> InlineKeyb
             await btn(kb, "😡 бан", f"a_toggleban:{tg_id}")
         else:
             await btn(kb, "🥳 бан", f"a_toggleban:{tg_id}")
+    await btn(kb, "📜 Все логи", f"a_log:{tg_id}:0")
     await btn(kb, "Админка", "admin", "back")
-    kb.adjust(2, 1, 2, 1, 1)
+    kb.adjust(2, 1, 2, 1, 1, 1)
     return kb.as_markup()
 
 

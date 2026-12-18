@@ -353,9 +353,7 @@ async def cb_sack_open(c: CallbackQuery):
 
 
 # ---------------- магазины ----------------
-@router.callback_query(F.data.startswith("ny_shop:"))
-async def cb_shop(c: CallbackQuery):
-    shop = c.data.split(":")[1]
+async def _render_shop(c: CallbackQuery, shop: str):
     cat = ny.SHOP_SANTA if shop == "santa" else ny.SHOP_GRINCH
     title = "🛷 <b>Магазин Санты</b>\nПлатишь подарками 🧦." if shop == "santa" \
         else "🪓 <b>Магазин Гринча</b>\nПлатишь углями 🩶."
@@ -366,6 +364,11 @@ async def cb_shop(c: CallbackQuery):
     await btn(kb, "Назад", "ny_open", "back")
     kb.adjust(1)
     await ui.edit(c.message, title, reply_markup=kb.as_markup())
+
+
+@router.callback_query(F.data.startswith("ny_shop:"))
+async def cb_shop(c: CallbackQuery):
+    await _render_shop(c, c.data.split(":")[1])
     await c.answer()
 
 
@@ -383,9 +386,8 @@ async def cb_buy(c: CallbackQuery):
                  "gifts": f"{ny.E_GIFT} подарков", "coals": f"{ny.E_COAL} углей"}
         await c.answer(f"✅ {res['name']}: +{ny.fmt(res['amount'])} "
                        f"{label.get(res['cur'], res['cur'])}!", show_alert=True)
-    c.data = f"ny_shop:{shop}"
     with contextlib.suppress(Exception):
-        await cb_shop(c)
+        await _render_shop(c, shop)
 
 
 # ---------------- тумблер голоса (админка) ----------------
