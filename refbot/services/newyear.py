@@ -142,15 +142,17 @@ async def get_side(uid: int) -> str | None:
 
 
 async def join_side(uid: int, side: str) -> str:
-    """Вступить. Пустая строка — ок, иначе текст отказа."""
+    """Вступить. Пустая строка — ок, иначе текст отказа.
+    В финале дорога одна: к Гринчу. Набор к Санте закрыт, назад хода нет."""
     from services import ny_final as fin
     if err := fin.closed():
         return err
     cur = await get_side(uid)
     if cur == side:
         return "Ты уже в этой фракции."
-    if cur and await fin.started():
-        return "Финал начался, перебежать к другим уже нельзя. Бейся за своих!"
+    if side == SANTA and await fin.started():
+        return ("От Гринча к Санте дороги нет. Бейся за своих!" if cur
+                else "Набор к Санте закрыт. Зато Гринч берёт всех: <code>!гринч</code>")
     await db.pool().execute(
         "INSERT INTO rb_ny_faction (tg_id, side) VALUES ($1,$2) "
         "ON CONFLICT (tg_id) DO UPDATE SET side=$2", uid, side)

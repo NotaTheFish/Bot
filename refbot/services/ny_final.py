@@ -26,6 +26,9 @@ FINAL_AT = datetime(2027, 1, 1, 0, 0, tzinfo=ny.MSK)
 
 PRIZE_WIN = int(os.getenv("NY_PRIZE_WIN", "2000000"))     # 🍄 на победившую фракцию
 PRIZE_LOSE = int(os.getenv("NY_PRIZE_LOSE", "200000"))    # 🍄 утешительные
+# Если праздник сорван, Гринч забирает главный приз себе: своим бросает столько же,
+# сколько получают Санты. Игрокам про это только намекаем.
+PRIZE_TRICK = int(os.getenv("NY_PRIZE_TRICK", "200000"))
 MIN_SCORE = int(os.getenv("NY_MIN_SCORE", "50"))          # «нормальный вклад»: своей валюты
 MIN_RAIDS = int(os.getenv("NY_MIN_RAIDS", "2"))           # и вылазок в финале
 MAX_SHARE_PCT = 20                                        # один игрок — не больше 20% пула
@@ -124,21 +127,22 @@ async def _repair_streaks(conn, forgiven: set[date]) -> int:
 
 # ---------------- зачёт ----------------
 def _excluded() -> list[int]:
-    """Админы и те, у кого безлимит, в зачёте не участвуют — иначе нечестно."""
+    """Админы и те, у кого безлимит: в счёт фракции идут, но приз не получают."""
     from config import SUPER_ADMINS, UNLIMITED_SPIN_IDS
     return list(SUPER_ADMINS | UNLIMITED_SPIN_IDS)
 
 
 async def standings(conn=None) -> list[dict]:
-    """Все участники зачёта: tg_id, side, score (только своя валюта), raids. По убыванию."""
+    """Все участники зачёта: tg_id, side, score (только своя валюта), raids, admin. По убыванию.
+    Санты — только вступившие до начала войны, Гринчи — все, включая перебежчиков."""
     rows = await (conn or db.pool()).fetch(
         "SELECT f.tg_id, f.side, GREATEST(COALESCE(b.amount,0),0) AS score, "
-        "       COALESCE(r.cnt,0) AS raids "
+        "       COALESCE(r.cnt,0) AS raids, f.tg_id = ANY($2::bigint[]) AS admin "
         "FROM rb_ny_faction f JOIN rb_users u ON u.tg_id=f.tg_id AND NOT u.banned "
         "LEFT JOIN rb_balances b ON b.tg_id=f.tg_id AND b.currency = "
         "  (CASE WHEN f.side='grinch' THEN 'coals' ELSE 'gifts' END)::rb_currency "
         "LEFT JOIN rb_ny_raid r ON r.tg_id=f.tg_id "
-        "WHERE f.joined_at < $1 AND NOT (f.tg_id = ANY($2::bigint[])) "
+        "WHERE f.joined_at < $1 OR f.side='grinch' "
         "ORDER BY score DESC, f.tg_id", ny.WAR_START, _excluded())
     return [dict(r) for r in rows]
 
@@ -149,13 +153,19 @@ async def bonus(conn=None) -> dict:
 
 
 def totals(st: list[dict], bon: dict) -> dict:
-    return {s: sum(r["score"] for r in st if r["side"] == s) + int(bon.get(s, 0))
-            for s in (ny.SANTA, ny.GRINCH)}
+    """Счёт фракций. Угли админов только поджимают Санту: сами по себе обогнать его не могут,
+    сорвать праздник способны лишь настоящие игроки (угли, грабежи, побеги к Гринчу)."""
+    t = {s: sum(r["score"] for r in st if r["side"] == s
+                and not (s == ny.GRINCH and r.get("admin"))) + int(bon.get(s, 0))
+         for s in (ny.SANTA, ny.GRINCH)}
+    push = sum(r["score"] for r in st if r["side"] == ny.GRINCH and r.get("admin"))
+    t[ny.GRINCH] = max(t[ny.GRINCH], min(t[ny.GRINCH] + push, t[ny.SANTA] - 1))
+    return t
 
 
 def qualified(st: list[dict], side: str) -> list[dict]:
     """Кто заработал долю. Если вылазок не набрал никто — хватит вклада."""
-    base = [r for r in st if r["side"] == side and r["score"] >= MIN_SCORE]
+    base = [r for r in st if r["side"] == side and r["score"] >= MIN_SCORE and not r.get("admin")]
     return [r for r in base if r["raids"] >= MIN_RAIDS] or base
 
 
@@ -191,7 +201,7 @@ def outcome(st: list[dict], bon: dict) -> dict:
     tot = totals(st, bon)
     win = ny.GRINCH if tot[ny.GRINCH] > tot[ny.SANTA] else ny.SANTA   # ничья — праздник спасён
     lose = ny.SANTA if win == ny.GRINCH else ny.GRINCH
-    pw = split(PRIZE_WIN, {r["tg_id"]: r["score"] for r in qualified(st, win)})
+    pw = split(PRIZE_TRICK if win == ny.GRINCH else PRIZE_WIN, {r["tg_id"]: r["score"] for r in qualified(st, win)})
     pl = split(PRIZE_LOSE, {r["tg_id"]: r["score"] for r in qualified(st, lose)})
     return {"totals": tot, "win": win, "lose": lose, "prizes": {**pw, **pl},
             "winners": len(pw), "losers": len(pl)}
@@ -265,7 +275,7 @@ async def raid(uid: int) -> tuple[dict | None, str]:
         return None, err
     side = await ny.get_side(uid)
     if not side:
-        return None, "Сначала выбери фракцию: <code>!санта</code> или <code>!гринч</code>."
+        return None, "Ты без фракции. Набор открыт только к Гринчу: <code>!гринч</code>"
     cd = RAID_COOLDOWN_HOT if hot_hour() else RAID_COOLDOWN
     now = datetime.now(timezone.utc)
     ok = await db.pool().fetchval(
@@ -346,6 +356,10 @@ async def remember_chat(chat_id: int) -> None:
 
 async def chats() -> list[int]:
     return [r["chat_id"] for r in await db.pool().fetch("SELECT chat_id FROM rb_ny_chats")]
+
+
+async def forget_chat(chat_id: int) -> None:
+    await db.pool().execute("DELETE FROM rb_ny_chats WHERE chat_id=$1", chat_id)
 
 
 async def claim(key: str) -> bool:

@@ -5,7 +5,7 @@
   !нг / !ёлка / !ивент   — хаб ивента
   !адвент                — открыть окошко адвент-календаря (раз в сутки)
   !подарок               — мешок Санды раз в сутки (подарки или угли)
-  !санта / !гринч        — выбрать фракцию (в финале сменить нельзя)
+  !санта / !гринч        — выбрать фракцию (в финале можно только уйти к Гринчу)
   !спасти / !сорвать     — вылазка раз в час: главный источник 🧦 и 🩶 в финале
   !гринч (реплай/@ник)   — грабёж Гринча: увести 🧦 у жертвы (без адресата — вступить к Гринчу)
   !подарок (реплай/@ник) — подарить 🧦 другому (без адресата — открыть свой, лимиты раздельные)
@@ -90,17 +90,17 @@ def _left() -> str:
 async def _my_line(uid: int, side: str | None) -> str:
     """Личный вклад, место среди своих и прогноз приза."""
     if not side:
-        return "Фракция не выбрана: <code>!санта</code> или <code>!гринч</code>."
+        return "Фракция не выбрана. Набор открыт только к Гринчу: <code>!гринч</code>"
     st = await fin.standings()
     mine = [r for r in st if r["side"] == side]
     me = next(((i, r) for i, r in enumerate(mine, 1) if r["tg_id"] == uid), None)
     if not me:
-        if uid in fin._excluded():
-            return "Ты админ или тестер с безлимитом, поэтому вне зачёта."
-        return "Ты вступил после 20.12, поэтому играешь без приза."
+        return "Ты вступил к Санте после 20.12, поэтому играешь без приза."
     i, r = me
     e = ny.E_COAL if side == ny.GRINCH else ny.E_GIFT
     line = f"Твой вклад: <b>{ny.fmt(r['score'])}</b> {e}, место среди своих: <b>{i}</b>"
+    if r["admin"]:
+        return line + "\nТы админ: силы фракции добавляешь, приз не получаешь."
     need = []
     if r["score"] < fin.MIN_SCORE:
         need.append(f"{fin.MIN_SCORE - r['score']} {e}")
@@ -108,7 +108,11 @@ async def _my_line(uid: int, side: str | None) -> str:
         need.append(f"{fin.MIN_RAIDS - r['raids']} выл.")
     if need:
         return line + "\nДо приза не хватает: " + ", ".join(need)
-    prize = fin.outcome(st, await fin.bonus())["prizes"].get(uid, 0)
+    res = fin.outcome(st, await fin.bonus())
+    if side == ny.GRINCH and res["win"] == ny.GRINCH:
+        return line + (f"\nГринч клянётся, что поделится {ny.fmt(fin.PRIZE_WIN)} 🍄. "
+                       "Честное гринчевское!")
+    prize = res["prizes"].get(uid, 0)
     return line + f"\nЕсли закончить сейчас, получишь: <b>{ny.fmt(prize)}</b> 🍄"
 
 
@@ -134,7 +138,7 @@ async def _hub(uid: int):
     tot = fin.totals(await fin.standings(), await fin.bonus())
     text = (head + f"{_bar(tot)}\n{await _my_line(uid, side)}\n\n"
             f"До полуночи по МСК: <b>{_left()}</b>. "
-            f"На кону <b>{ny.fmt(fin.PRIZE_WIN)}</b> 🍄 на победившую фракцию.")
+            f"На кону <b>{ny.fmt(fin.PRIZE_WIN)}</b> 🍄.")
     raid = "🎇 Сорвать Новый год" if side == ny.GRINCH else "🎇 Спасти Новый год"
     await btn(kb, raid, "ny_raid")
     await btn(kb, "⛄ Адвент-календарь", "ny_advent")
@@ -254,8 +258,36 @@ async def cb_gift(c: CallbackQuery):
 
 
 # ---------------- фракции ----------------
-async def _join(bot, chat_id: int, uid: int, side: str, reply_msg=None) -> str:
+async def _ask_defect(bot, chat_id: int, uid: int) -> None:
+    """Уход от Санты необратим, поэтому сперва переспрашиваем."""
+    kb = InlineKeyboardBuilder()
+    await btn(kb, "🥀 Предать Санту", f"ny_defect:{uid}")
+    await ui.send(bot, chat_id,
+        f"🥀 {await profile.display_name(uid)}, Гринч протягивает тебе лапу.\n\n"
+        f"Твои {ny.E_GIFT} перестанут помогать Санте, вклад у Гринча начнётся с твоих "
+        f"{ny.E_COAL}. <b>Вернуться будет нельзя.</b>\n\n"
+        f"Он обещает своим {ny.fmt(fin.PRIZE_WIN)} 🍄. Верить Гринчу или нет, решай сам.",
+        reply_markup=kb.as_markup())
+
+
+@router.callback_query(F.data.startswith("ny_defect:"))
+async def cb_defect(c: CallbackQuery):
+    if c.data.split(":")[1] != str(c.from_user.id):
+        return await c.answer("Это предложение не тебе.", show_alert=True)
+    err = await _join(c.bot, c.message.chat.id, c.from_user.id, ny.GRINCH, sure=True)
+    if err:
+        return await c.answer(f"⚠️ {err}", show_alert=True)
+    await c.answer("Теперь ты с Гринчем!")
+    with contextlib.suppress(Exception):
+        await c.message.edit_reply_markup(reply_markup=None)
+
+
+async def _join(bot, chat_id: int, uid: int, side: str, reply_msg=None, sure=False) -> str:
     """Вступить и объявить. Возвращает текст отказа или пустую строку."""
+    traitor = side == ny.GRINCH and (await ny.get_side(uid)) == ny.SANTA
+    if traitor and not sure and not fin.closed():
+        await _ask_defect(bot, chat_id, uid)
+        return ""
     err = await ny.join_side(uid, side)
     if err:
         if reply_msg:
@@ -265,6 +297,10 @@ async def _join(bot, chat_id: int, uid: int, side: str, reply_msg=None) -> str:
     if side == ny.SANTA:
         t = (f"🧝 {name} встал на сторону <b>Санты</b>! Собирай {ny.E_GIFT}, дари подарки "
              f"и спасай праздник: <code>!спасти</code>")
+    elif traitor:
+        tot = fin.totals(await fin.standings(), await fin.bonus())
+        t = (f"🥀 <b>ПРЕДАТЕЛЬСТВО!</b>\n\n{name} бросил Санту и ушёл к Гринчу!\n\n"
+             f"{_bar(tot)}\n{_score_line(tot)}")
     else:
         t = (f"🥀 {name} примкнул к <b>Гринчу</b>! Собирай {ny.E_COAL}, грабь Сант "
              f"(<code>!гринч</code> на игрока) и срывай праздник: <code>!сорвать</code>")
@@ -303,15 +339,20 @@ async def cb_faction(c: CallbackQuery):
         "⚔️ <b>Выбери сторону на Новый год</b>\n\n"
         "🧝 <b>Санта</b> спасает Новый год: собирает 🧦 и дарит подарки.\n"
         "🥀 <b>Гринч</b> срывает его: собирает 🩶 и грабит Сант.\n\n"
-        "В зачёт идёт только валюта своей фракции. Сменить сторону в финале нельзя.", reply_markup=kb.as_markup())
+        "В зачёт идёт только валюта своей фракции. Набор к Санте закрыт. "
+        "К Гринчу можно уйти в любой момент, но вернуться уже нельзя.", reply_markup=kb.as_markup())
     await c.answer()
 
 
 @router.callback_query(F.data.startswith("ny_join:"))
 async def cb_join(c: CallbackQuery):
-    err = await _join(c.bot, c.message.chat.id, c.from_user.id, c.data.split(":")[1])
+    import re
+    side = c.data.split(":")[1]
+    err = await _join(c.bot, c.message.chat.id, c.from_user.id, side)
     if err:
-        return await c.answer(f"⚠️ {err}", show_alert=True)
+        return await c.answer("⚠️ " + re.sub(r"<[^>]+>", "", err), show_alert=True)
+    if (await ny.get_side(c.from_user.id)) != side:      # ждём подтверждения побега
+        return await c.answer("Подтверди в сообщении ниже.")
     await c.answer("Сторона выбрана!")
     with contextlib.suppress(Exception):
         text, kb = await _hub(c.from_user.id)
@@ -424,17 +465,20 @@ async def _result_text() -> str | None:
     if res["win"] == ny.SANTA:
         head = "🎇 <b>НОВЫЙ ГОД СПАСЁН!</b>\n\nСанта и его команда отстояли праздник!"
     else:
-        head = "🥀 <b>НОВЫЙ ГОД СОРВАН!</b>\n\nГринчи завалили праздник углём!"
+        head = ("🥀 <b>НОВЫЙ ГОД СОРВАН!</b>\n\nГринчи завалили праздник углём! А потом главный "
+                f"Гринч сгрёб {ny.fmt(fin.PRIZE_WIN)} 🍄 и сбежал. Своим он бросил мелочь. "
+                "Обманул даже собственных подчинённых!")
     won = [r for r in rows if r["won"]]
     lost = [r for r in rows if not r["won"]]
+    who = "🏆 <b>Победители делят" if res["win"] == ny.SANTA else "🥀 <b>Обманутые Гринчи делят"
     lines = [head, "", _bar(res["totals"]), _score_line(res["totals"]), "",
-             f"🏆 <b>Победители делят {ny.fmt(sum(r['prize'] for r in won))} 🍄</b> "
+             f"{who} {ny.fmt(sum(r['prize'] for r in won))} 🍄</b> "
              f"({len(won)} чел.)"]
     lines += await _top(won[:15], "prize", "🍄")
     if len(won) > 15:
         lines.append(f"и ещё {len(won) - 15}")
     if lost:
-        lines += ["", f"⛄ <b>Утешительные {ny.fmt(sum(r['prize'] for r in lost))} 🍄</b> "
+        lines += ["", f"⛄ <b>Утешительные {'Гринчам' if res['win'] == ny.SANTA else 'Сантам'} {ny.fmt(sum(r['prize'] for r in lost))} 🍄</b> "
                       f"({len(lost)} чел.)"]
         lines += await _top(lost[:5], "prize", "🍄")
         if len(lost) > 5:
@@ -457,6 +501,7 @@ async def _rating_text(uid: int | None = None) -> str:
     lines += await _top([r for r in st if r["side"] == ny.SANTA and r["score"]][:7], "score", ny.E_GIFT)
     lines += ["", "🥀 <b>Лучшие у Гринча</b>"]
     lines += await _top([r for r in st if r["side"] == ny.GRINCH and r["score"]][:7], "score", ny.E_COAL)
+    lines += ["", "Перейти к Гринчу: <code>!гринч</code>. Обратно к Санте нельзя."]
     if uid:
         lines += ["", await _my_line(uid, await ny.get_side(uid))]
     return "\n".join(lines)
@@ -598,6 +643,9 @@ async def _broadcast(bot, key: str, text: str, voice: str | None = None) -> None
                 await _send_voice(bot, cid, voice)
         except Exception as e:
             log.warning("ny broadcast %s -> %s: %s", key, cid, e)
+            if type(e).__name__ == "TelegramMigrateToChat":      # старый id, новый уже есть
+                await fin.remember_chat(e.migrate_to_chat_id)
+                await fin.forget_chat(cid)
         await asyncio.sleep(0.2)
 
 
@@ -607,7 +655,8 @@ def _launch_text(tot: dict) -> str:
         "Бот вернулся, и начинается последняя битва. Санты спасают праздник, "
         "Гринчи заваливают его углём.\n\n"
         f"{_bar(tot)}\nСилы уравнены, старт 50 на 50.\n\n"
-        f"🏆 <b>{ny.fmt(fin.PRIZE_WIN)} 🍄</b> победившей фракции, делим по вкладу.\n"
+        f"🏆 <b>{ny.fmt(fin.PRIZE_WIN)} 🍄</b> Сантам, если спасут праздник, делим по вкладу. "
+        "Гринч обещает своим столько же, но это же Гринч.\n"
         f"Проигравшим утешительные <b>{ny.fmt(fin.PRIZE_LOSE)} 🍄</b>.\n"
         "Итог в новогоднюю ночь, <b>00:00 по МСК</b>.\n\n"
         "<b>Что изменилось</b>\n"
@@ -619,9 +668,23 @@ def _launch_text(tot: dict) -> str:
         "через <code>!спугнуть</code>\n"
         "• <code>!подарок @ник</code>: Санта дарит и топит угли Гринча\n"
         "• Стрик адвента из-за падения бота не сгорел\n"
-        "• Сменить фракцию больше нельзя\n\n"
+        "• Уйти от Санты к Гринчу можно, вернуться нельзя\n\n"
         f"Для приза нужно от {fin.MIN_SCORE} своей валюты и от {fin.MIN_RAIDS} вылазок. "
         "Потратил валюту, значит ослабил своих!\n\nСчёт и свой вклад: <code>!рейтинг</code>")
+
+
+def _defect_text(tot: dict) -> str:
+    return (
+        "🥀 <b>ГРИНЧ ОТКРЫВАЕТ НАБОР!</b>\n\n"
+        "Теперь к Гринчу может уйти любой, даже Санта. "
+        f"Гринч клянётся поделить между своими <b>{ny.fmt(fin.PRIZE_WIN)}</b> 🍄. "
+        "Правда, слово он ещё ни разу не держал.\n\n"
+        f"{_bar(tot)}\n{_score_line(tot)}\n\n"
+        "• <code>!гринч</code>: перейти к Гринчу, вступить можно и без фракции\n"
+        "• Назад дороги нет, набор к Санте закрыт\n"
+        f"• Перебежал: твои {ny.E_GIFT} больше не помогают Санте\n"
+        "• Побегов будет много, и Новый год не наступит\n\n"
+        "🧝 Санты, держите строй: <code>!спасти</code>. Итог 1 января в <b>00:00 по МСК</b>.")
 
 
 async def _schedule(bot) -> None:
@@ -638,7 +701,7 @@ async def _schedule(bot) -> None:
     elif eve and now.hour == 12:
         await _broadcast(bot, "eve12",
             "🎇 <b>Последний день битвы!</b> В полночь по МСК всё решится." + tail
-            + f"На кону <b>{ny.fmt(fin.PRIZE_WIN)}</b> 🍄. Свой вклад: <code>!рейтинг</code>")
+            + f"Спасут праздник, и Санты делят <b>{ny.fmt(fin.PRIZE_WIN)}</b> 🍄. Свой вклад: <code>!рейтинг</code>")
     elif eve and now.hour == 23:
         await _broadcast(bot, "eve23",
             "🎇 <b>ПОСЛЕДНИЙ ЧАС ГОДА!</b>\n\nВылазки раз в 10 минут, добыча x2. "
@@ -666,7 +729,10 @@ async def _finale(bot) -> None:
         if await fin.claim(f"final:dm:{r['tg_id']}"):
             with contextlib.suppress(Exception):
                 await ui.send(bot, r["tg_id"],
-                    ("🏆 <b>Твоя фракция победила!</b>" if r["won"] else "⛄ <b>Битва окончена!</b>")
+                    ("⛄ <b>Битва окончена!</b>" if not r["won"]
+                     else "🏆 <b>Твоя фракция победила!</b>" if res["win"] == ny.SANTA
+                     else "🥀 <b>Праздник сорван, но Гринч тебя обманул!</b>\n\n"
+                          "Главный приз он унёс с собой, тебе досталась мелочь.")
                     + f"\n\nПриз: <b>{ny.fmt(r['prize'])}</b> 🍄, уже на балансе.\n"
                     f"Титул: «{fin.TITLES[r['side'], r['won']]}». С Новым годом!")
             await asyncio.sleep(0.1)
@@ -700,6 +766,7 @@ async def ny_worker(bot):
             if not fin.closed():
                 tot = fin.totals(await fin.standings(), await fin.bonus())
                 await _broadcast(bot, "launch", _launch_text(tot), "grinch")
+                await _broadcast(bot, "defect", _defect_text(tot), "grinch")
                 await _schedule(bot)
         except Exception as e:
             log.exception("ny final: %s", e)
