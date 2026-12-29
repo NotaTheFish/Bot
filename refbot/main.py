@@ -214,6 +214,7 @@ async def main():
         from services import ny_final as _fin
         try:
             await _fin.start()
+            await _fin.log_state()
         except Exception:
             log.exception("ny final: старт не удался, воркер повторит")
         from handlers import newyear as ny_h

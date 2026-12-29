@@ -16,6 +16,7 @@
 Голос Санты/Гринча (ElevenLabs) отправляется в джекпотах и успешном грабеже.
 """
 import contextlib
+import logging
 import os
 
 from aiogram import F, Router
@@ -27,6 +28,7 @@ from services import ui, profile, newyear as ny, ny_final as fin
 from services.ui import btn
 
 router = Router()
+log = logging.getLogger("refbot")
 _GROUP = {"group", "supergroup"}
 
 
@@ -589,10 +591,13 @@ async def _broadcast(bot, key: str, text: str, voice: str | None = None) -> None
     for cid in await fin.chats():
         if not await fin.claim(f"{key}:{cid}"):
             continue
-        with contextlib.suppress(Exception):
+        try:
             await ui.send(bot, cid, text)
+            log.info("ny broadcast %s -> %s ок", key, cid)
             if voice:
                 await _send_voice(bot, cid, voice)
+        except Exception as e:
+            log.warning("ny broadcast %s -> %s: %s", key, cid, e)
         await asyncio.sleep(0.2)
 
 
@@ -676,8 +681,6 @@ async def _finale(bot) -> None:
 async def ny_worker(bot):
     """Налёты, напоминания финала и подведение итогов."""
     import asyncio
-    import logging
-    log = logging.getLogger("refbot")
     log.info("newyear worker запущен")
     while True:
         try:

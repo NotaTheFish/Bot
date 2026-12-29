@@ -352,3 +352,30 @@ async def claim(key: str) -> bool:
     """Занять право отправить сообщение key. Второй раз (после рестарта) — False."""
     return bool(await db.pool().fetchval(
         "INSERT INTO rb_ny_sent (key) VALUES ($1) ON CONFLICT DO NOTHING RETURNING 1", key))
+
+
+async def log_state() -> None:
+    """Сводка по фракциям в лог (только чтение): без доступа к базе видно расклад сил."""
+    rows = await db.pool().fetch(
+        "SELECT f.side, f.joined_at < $1 AS in_time, f.tg_id = ANY($2::bigint[]) AS excl, u.banned, "
+        "count(*) n, COALESCE(sum(g.amount),0) g, COALESCE(sum(c.amount),0) c, "
+        "count(r.tg_id) raiders, min(f.joined_at) a, max(f.joined_at) b "
+        "FROM rb_ny_faction f LEFT JOIN rb_users u ON u.tg_id=f.tg_id "
+        "LEFT JOIN rb_balances g ON g.tg_id=f.tg_id AND g.currency='gifts' "
+        "LEFT JOIN rb_balances c ON c.tg_id=f.tg_id AND c.currency='coals' "
+        "LEFT JOIN rb_ny_raid r ON r.tg_id=f.tg_id "
+        "GROUP BY 1,2,3,4 ORDER BY 1,2", ny.WAR_START, _excluded())
+    for r in rows:
+        log.info("ny state: %s вовремя=%s исключён=%s бан=%s: %s чел., gifts=%s coals=%s, "
+                 "с вылазками %s, вступали %s..%s", r["side"], r["in_time"], r["excl"], r["banned"],
+                 r["n"], r["g"], r["c"], r["raiders"], r["a"].date(), r["b"].date())
+    top = await standings()
+    log.info("ny state: вклады %s", [(r["side"][0], r["score"], r["raids"]) for r in top][:40])
+    noside = await db.pool().fetchrow(
+        "SELECT count(DISTINCT b.tg_id) n, COALESCE(sum(b.amount) FILTER (WHERE b.currency='gifts'),0) g, "
+        "COALESCE(sum(b.amount) FILTER (WHERE b.currency='coals'),0) c FROM rb_balances b "
+        "WHERE b.currency IN ('gifts','coals') AND b.amount>0 "
+        "AND NOT EXISTS (SELECT 1 FROM rb_ny_faction f WHERE f.tg_id=b.tg_id)")
+    log.info("ny state: без фракции %s чел., gifts=%s coals=%s", noside["n"], noside["g"], noside["c"])
+    sent = await db.pool().fetch("SELECT key FROM rb_ny_sent ORDER BY at")
+    log.info("ny state: отправлено %s, чатов %s", [r["key"] for r in sent][:20], len(await chats()))
