@@ -46,7 +46,16 @@ async def hold_worker(bot: Bot):
 
 
 async def main():
-    await db.init()
+    # после простоя Railway база может подняться позже бота — ждём её, а не падаем
+    for attempt in range(1, 61):
+        try:
+            await db.init()
+            break
+        except Exception as e:
+            if attempt == 60:
+                raise
+            log.warning("база ещё не готова (%s), попытка %d", type(e).__name__, attempt)
+            await asyncio.sleep(5)
 
     missing = await db.check_schema()
     if missing:
@@ -200,6 +209,13 @@ async def main():
     if NY_EVENT_ENABLED:
         from services import newyear as _ny
         await _ny.ensure_schema()            # сам создаёт таблицы ивента, без ручного setup.sql
+        # дни простоя должны быть известны ДО первого !адвент, поэтому старт финала тут,
+        # раньше polling. Объявление разошлёт воркер; не вышло — воркер повторит.
+        from services import ny_final as _fin
+        try:
+            await _fin.start()
+        except Exception:
+            log.exception("ny final: старт не удался, воркер повторит")
         from handlers import newyear as ny_h
         asyncio.create_task(ny_h.ny_worker(bot))
     else:

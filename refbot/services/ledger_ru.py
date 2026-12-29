@@ -63,6 +63,16 @@ REASON_RU = {
     "ny_heist_win": "НГ: удачный налёт",
     "ny_heist_loss": "НГ: ограблен",
     "ny_heist_defend": "НГ: отбил налёт",
+    "ny_heist_shame": "НГ: налёт отбит, утешили",
+    "ny_heist_ash": "НГ: угли после налёта",
+    "ny_give_melt": "НГ: угли растаяли",
+    "ny_raid": "НГ: вылазка",
+    "ny_convert": "НГ: обмен валюты на старте финала",
+    "ny_final_prize": "НГ: приз финала",
+    "ny_shop_santa": "НГ: магазин Санты",
+    "ny_shop_grinch": "НГ: магазин Гринча",
+    "ny_shop_santa_win": "НГ: магазин Санты (товар)",
+    "ny_shop_grinch_win": "НГ: магазин Гринча (товар)",
 }
 
 

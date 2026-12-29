@@ -873,6 +873,13 @@ CREATE TABLE IF NOT EXISTS rb_ny_faction (
 );
 
 -- Грабёж Гринча: ворует 🎁 у жертвы. Кулдаун вора — раз в сутки.
+CREATE TABLE IF NOT EXISTS rb_ny_raid (
+    tg_id BIGINT PRIMARY KEY, cnt INT NOT NULL DEFAULT 0, last_at TIMESTAMPTZ NOT NULL);
+CREATE TABLE IF NOT EXISTS rb_ny_chats (chat_id BIGINT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS rb_ny_sent (key TEXT PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS rb_ny_final (
+    tg_id BIGINT PRIMARY KEY, side TEXT NOT NULL, score BIGINT NOT NULL,
+    won BOOLEAN NOT NULL, prize BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS rb_ny_heist_cd (
     tg_id    BIGINT PRIMARY KEY,
     last_day DATE NOT NULL,
