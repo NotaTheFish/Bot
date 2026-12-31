@@ -705,7 +705,8 @@ async def _schedule(bot) -> None:
     elif eve and now.hour == 23:
         await _broadcast(bot, "eve23",
             "🎇 <b>ПОСЛЕДНИЙ ЧАС ГОДА!</b>\n\nВылазки раз в 10 минут, добыча x2. "
-            "Всё ещё можно перевернуть!" + tail
+            "Всё ещё можно перевернуть!\n"
+            f"Утешительный приз проигравшим подняли до <b>{ny.fmt(fin.PRIZE_LOSE)}</b> 🍄." + tail
             + "<code>!спасти</code>  <code>!сорвать</code>",
             "grinch" if tot[ny.GRINCH] > tot[ny.SANTA] else "santa")
 

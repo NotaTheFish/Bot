@@ -25,10 +25,10 @@ log = logging.getLogger("refbot")
 FINAL_AT = datetime(2027, 1, 1, 0, 0, tzinfo=ny.MSK)
 
 PRIZE_WIN = int(os.getenv("NY_PRIZE_WIN", "2000000"))     # 🍄 на победившую фракцию
-PRIZE_LOSE = int(os.getenv("NY_PRIZE_LOSE", "200000"))    # 🍄 утешительные
+PRIZE_LOSE = int(os.getenv("NY_PRIZE_LOSE", "500000"))    # 🍄 утешительные
 # Если праздник сорван, Гринч забирает главный приз себе: своим бросает столько же,
 # сколько получают Санты. Игрокам про это только намекаем.
-PRIZE_TRICK = int(os.getenv("NY_PRIZE_TRICK", "200000"))
+PRIZE_TRICK = int(os.getenv("NY_PRIZE_TRICK", "500000"))
 MIN_SCORE = int(os.getenv("NY_MIN_SCORE", "50"))          # «нормальный вклад»: своей валюты
 MIN_RAIDS = int(os.getenv("NY_MIN_RAIDS", "2"))           # и вылазок в финале
 MAX_SHARE_PCT = 20                                        # один игрок — не больше 20% пула
@@ -384,6 +384,9 @@ async def log_state() -> None:
                  "с вылазками %s, вступали %s..%s", r["side"], r["in_time"], r["excl"], r["banned"],
                  r["n"], r["g"], r["c"], r["raiders"], r["a"].date(), r["b"].date())
     top = await standings()
+    o = outcome(top, await bonus())
+    log.info("ny state: счёт %s, ведёт %s, призы %s/%s/%s, получат %s и %s чел.", o["totals"], o["win"],
+             PRIZE_WIN, PRIZE_TRICK, PRIZE_LOSE, o["winners"], o["losers"])
     log.info("ny state: вклады %s", [(r["side"][0], r["score"], r["raids"]) for r in top][:40])
     noside = await db.pool().fetchrow(
         "SELECT count(DISTINCT b.tg_id) n, COALESCE(sum(b.amount) FILTER (WHERE b.currency='gifts'),0) g, "
